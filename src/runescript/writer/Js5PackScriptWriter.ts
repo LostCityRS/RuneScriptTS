@@ -4,7 +4,7 @@ import zlib from 'zlib';
 
 import { IdProvider } from '#/compiler/writer/BaseScriptWriter.js';
 
-import { RuneScript } from '#/compiler/codegen/script/RuneScript.js';
+import { ScriptSymbol } from '#/compiler/symbol/ScriptSymbol.js';
 
 import { BinaryScriptWriter } from '#/runescript/writer/BinaryScriptWriter.js';
 import { ByteWriter, crc32 } from '#/runescript/writer/BytePacket.js';
@@ -20,7 +20,7 @@ import { ByteWriter, crc32 } from '#/runescript/writer/BytePacket.js';
  */
 export class Js5PackScriptWriter extends BinaryScriptWriter {
     private readonly output: string;
-    private readonly buffers = new Map<number, Buffer>();
+    private readonly buffers = new Map<number, Uint8Array>();
 
     private static readonly INDEX_FORMAT = 7;
     private static readonly INDEX_VERSION = 1;
@@ -40,8 +40,8 @@ export class Js5PackScriptWriter extends BinaryScriptWriter {
         }
     }
 
-    override outputScript(script: RuneScript, data: Buffer): void {
-        const id = this.idProvider.get(script.symbol);
+    override outputScript(symbol: ScriptSymbol, data: Uint8Array): void {
+        const id = this.idProvider.get(symbol);
 
         // Mimic retain() semantics by keeping an owned copy.
         this.buffers.set(id, Buffer.from(data));
@@ -117,14 +117,14 @@ export class Js5PackScriptWriter extends BinaryScriptWriter {
         return writer.toBuffer();
     }
 
-    private packGroup(src: Buffer, compression: number): Buffer {
+    private packGroup(src: Uint8Array, compression: number): Buffer {
         const writer = new ByteWriter(src.length + 16);
 
         writer.p1(compression);
 
         if (compression === CompressionType.NONE) {
             writer.p4(src.length);
-            writer.pdata(src);
+            writer.pdata(Buffer.from(src));
         } else if (compression === CompressionType.GZIP) {
             const compressed = zlib.gzipSync(src);
             compressed[9] = 0;

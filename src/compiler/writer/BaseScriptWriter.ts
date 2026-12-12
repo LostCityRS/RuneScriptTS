@@ -13,7 +13,7 @@ import { BaseVarType } from '#/compiler/type/BaseVarType.js';
 
 import { ArrayType } from '#/compiler/type/wrapped/ArrayType.js';
 
-import { ScriptWriter } from '#/compiler/writer/ScriptWriter.js';
+import { ScriptOutput, ScriptWriter } from '#/compiler/writer/ScriptWriter.js';
 
 /**
  * A basic implementation of [ScriptWriter] with some utility functions for writing
@@ -22,7 +22,11 @@ import { ScriptWriter } from '#/compiler/writer/ScriptWriter.js';
 export abstract class BaseScriptWriter<T extends BaseScriptWriterContext> implements ScriptWriter {
     constructor(public readonly idProvider: IdProvider) {}
 
-    write(script: RuneScript): void {
+    abstract write(script: RuneScript): ScriptOutput;
+
+    abstract writeOutput(symbol: ScriptSymbol, output: ScriptOutput): void;
+
+    protected writeScript(script: RuneScript): void {
         const context = this.createContext(script);
 
         for (const block of script.blocks) {

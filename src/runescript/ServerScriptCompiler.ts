@@ -1,12 +1,14 @@
 import { ScriptCompiler } from '#/compiler/ScriptCompiler.js';
 import { StrictFeatureLevel } from '#/compiler/StrictFeatureLevel.js';
 
-import { PointerChecker } from '#/compiler/codegen/script/config/PointerChecker.js';
+import { PointerChecker, PointerSummary } from '#/compiler/codegen/script/config/PointerChecker.js';
 import { RuneScript } from '#/compiler/codegen/script/RuneScript.js';
 
 import { Diagnostics } from '#/compiler/diagnostics/Diagnostics.js';
 
 import { PointerHolder } from '#/compiler/pointer/PointerHolder.js';
+
+import { ScriptSymbol } from '#/compiler/symbol/ScriptSymbol.js';
 
 import { MetaType } from '#/compiler/type/MetaType.js';
 import { PrimitiveType } from '#/compiler/type/PrimitiveType.js';
@@ -236,10 +238,10 @@ export class ServerScriptCompiler extends ScriptCompiler {
         }
     }
 
-    protected override createPointerChecker(diagnostics: Diagnostics, scripts: RuneScript[]): PointerChecker {
+    protected override createPointerChecker(diagnostics: Diagnostics, scripts: RuneScript[], cached: Map<ScriptSymbol, PointerSummary>, order: (RuneScript | ScriptSymbol)[]): PointerChecker {
         const overlaySymbols = this.symbols['overlayinterface'];
         const overlayInterfaces = overlaySymbols ? Object.values(overlaySymbols.map) : [];
-        return new ServerPointerChecker(diagnostics, scripts, this.commandPointers, this.features, overlayInterfaces);
+        return new ServerPointerChecker(diagnostics, scripts, this.commandPointers, this.features, overlayInterfaces, cached, order);
     }
 
     protected override optimize(scripts: RuneScript[]): void {

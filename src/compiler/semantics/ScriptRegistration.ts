@@ -1,7 +1,7 @@
 import { DiagnosticMessage } from '#/compiler/diagnostics/DiagnosticMessage.js';
 import { Diagnostics } from '#/compiler/diagnostics/Diagnostics.js';
 
-import { ServerScriptSymbol } from '#/compiler/symbol/ScriptSymbol.js';
+import { ScriptSymbol, ServerScriptSymbol } from '#/compiler/symbol/ScriptSymbol.js';
 import { BasicSymbol, LocalVariableSymbol } from '#/compiler/symbol/Symbol.js';
 import { SymbolTable } from '#/compiler/symbol/SymbolTable.js';
 import { SymbolType } from '#/compiler/symbol/SymbolType.js';
@@ -24,10 +24,6 @@ import { Node } from '#/parser/ast/Node.js';
 import { Parameter } from '#/parser/ast/Parameter.js';
 import { ScriptFile } from '#/parser/ast/ScriptFile.js';
 import { Script } from '#/parser/ast/Scripts.js';
-
-import { BlockStatement } from '#/parser/ast/statement/BlockStatement.js';
-import { SwitchCase } from '#/parser/ast/statement/SwitchCase.js';
-import { SwitchStatement } from '#/parser/ast/statement/SwitchStatement.js';
 
 /**
  * An [AstVisitor] implementation that handles registering scripts and validating their parameters and return types.
@@ -55,7 +51,8 @@ export class ScriptRegistration extends AstVisitor<void> {
         private readonly triggerManager: TriggerManager,
         private readonly rootTable: SymbolTable,
         private readonly diagnostics: Diagnostics,
-        private readonly features: StrictFeatureLevel = {}
+        private readonly features: StrictFeatureLevel = {},
+        private readonly existing: ReadonlyMap<string, ScriptSymbol> = new Map()
     ) {
         super();
         this.categoryType = this.typeManager.findOrNull('category');
@@ -169,7 +166,10 @@ export class ScriptRegistration extends AstVisitor<void> {
             const scriptSymbol = new ServerScriptSymbol(trigger, script.nameString, script.parameterType, script.returnType);
 
             const inserted = this.rootTable.insert(SymbolType.serverScript(trigger), scriptSymbol);
-            if (!inserted) {
+            const existing = inserted ? undefined : this.existing.get(`[${trigger.identifier},${script.nameString}]`);
+            if (existing) {
+                script.symbol = existing;
+            } else if (!inserted) {
                 script.reportError(this.diagnostics, DiagnosticMessage.SCRIPT_REDECLARATION, trigger.identifier, script.nameString);
             } else {
                 // Only set the symbol if it was actually inserted

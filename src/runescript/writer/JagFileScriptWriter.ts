@@ -3,7 +3,7 @@ import path from 'path';
 
 import { IdProvider } from '#/compiler/writer/BaseScriptWriter.js';
 
-import { RuneScript } from '#/compiler/codegen/script/RuneScript.js';
+import { ScriptSymbol } from '#/compiler/symbol/ScriptSymbol.js';
 
 import { BinaryScriptWriter } from '#/runescript/writer/BinaryScriptWriter.js';
 
@@ -12,7 +12,7 @@ import { BinaryScriptWriter } from '#/runescript/writer/BinaryScriptWriter.js';
  */
 export class JagFileScriptWriter extends BinaryScriptWriter {
     private readonly output: string;
-    private readonly buffers = new Map<number, Buffer>();
+    private readonly buffers = new Map<number, Uint8Array>();
 
     private static readonly VERSION = 27;
 
@@ -29,8 +29,8 @@ export class JagFileScriptWriter extends BinaryScriptWriter {
         }
     }
 
-    override outputScript(script: RuneScript, data: Buffer): void {
-        const id = this.idProvider.get(script.symbol);
+    override outputScript(symbol: ScriptSymbol, data: Uint8Array): void {
+        const id = this.idProvider.get(symbol);
 
         this.buffers.set(id, data);
     }
@@ -48,7 +48,7 @@ export class JagFileScriptWriter extends BinaryScriptWriter {
         const idx = Buffer.alloc((lastId + 2) * 4);
         idx.writeInt32BE(lastId + 1, 0);
 
-        const dat: Buffer[] = [header];
+        const dat: Uint8Array[] = [header];
         for (let i = 0; i <= lastId; i++) {
             const buffer = this.buffers.get(i);
             if (buffer) {

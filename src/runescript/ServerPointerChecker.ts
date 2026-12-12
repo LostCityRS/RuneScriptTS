@@ -1,9 +1,11 @@
-import { PointerChecker } from '#/compiler/codegen/script/config/PointerChecker.js';
+import { PointerChecker, PointerSummary } from '#/compiler/codegen/script/config/PointerChecker.js';
 import { RuneScript } from '#/compiler/codegen/script/RuneScript.js';
 import { Diagnostics } from '#/compiler/diagnostics/Diagnostics.js';
 import { PointerHolder } from '#/compiler/pointer/PointerHolder.js';
 import { PointerType } from '#/compiler/pointer/PointerType.js';
 import { StrictFeatureLevel } from '#/compiler/StrictFeatureLevel.js';
+
+import { ScriptSymbol } from '#/compiler/symbol/ScriptSymbol.js';
 
 import { ServerTriggerType } from '#/runescript/trigger/ServerTriggerType.js';
 
@@ -15,9 +17,11 @@ export class ServerPointerChecker extends PointerChecker {
         scripts: RuneScript[],
         commandPointers: Map<string, PointerHolder>,
         features: StrictFeatureLevel,
-        overlayInterfaces: Iterable<string>
+        overlayInterfaces: Iterable<string>,
+        cached: Map<ScriptSymbol, PointerSummary> = new Map(),
+        order: readonly (RuneScript | ScriptSymbol)[] = scripts
     ) {
-        super(diagnostics, scripts, commandPointers, features);
+        super(diagnostics, scripts, commandPointers, features, cached, order);
 
         this.overlayInterfaces = new Set(Array.from(overlayInterfaces, ServerPointerChecker.normalizeName));
     }

@@ -8,6 +8,7 @@ export declare function CompileServerScript(config?: {
     checkPointers?: boolean;
     features?: StrictFeatureLevel;
     optimizationLevel?: 0 | 1 | 2;
+    cache?: string;
     writer?: {
         jag?: {
             output: string;

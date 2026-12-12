@@ -15,6 +15,8 @@ export class SymbolTable {
     private readonly exactSymbolsByName = new Map<string, { order: number; symbol: RuneScriptSymbol }[]>();
     private readonly symbolTypeOrder = new Map<SymbolType<any>, number>();
 
+    lookups: Set<string> | null = null;
+
     constructor(private parent: SymbolTable | null = null) {}
 
     private normalizeName(type: SymbolType<any>, name: string): string {
@@ -63,6 +65,7 @@ export class SymbolTable {
      * Searches for a symbol with [name] and [type].
      */
     find<T extends RuneScriptSymbol>(type: SymbolType<T>, name: string): T | null {
+        this.lookups?.add(name);
         const table = this.symbols.get(type);
         const key = this.normalizeName(type, name);
         const symbol = table?.get(key) as T | undefined;
@@ -79,6 +82,7 @@ export class SymbolTable {
         const results: T[] = [];
         const basicName = name.toLowerCase().replace(/\s+/g, '_');
         for (let table: SymbolTable | null = this; table; table = table.parent) {
+            table.lookups?.add(name);
             const basic = table.basicSymbolsByName.get(basicName) ?? [];
             const exact = table.exactSymbolsByName.get(name) ?? [];
             let basicIndex = 0;

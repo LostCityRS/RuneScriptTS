@@ -1,22 +1,23 @@
+import fs from 'fs';
 import { resolve } from 'path';
+import { fileURLToPath } from 'url';
+
+import { CompileCache } from '#/compiler/CompileCache.js';
 
 import { PointerHolder } from '#/compiler/pointer/PointerHolder.js';
 import { PointerType } from '#/compiler/pointer/PointerType.js';
 
+import { StrictFeatureLevel } from '#/compiler/StrictFeatureLevel.js';
 import { CompilerTypeInfo } from '#/runescript/CompilerTypeInfo.js';
 import { ServerScriptCompiler } from '#/runescript/ServerScriptCompiler.js';
 import { OptimizationLevel } from '#/runescript/ServerScriptOptimizer.js';
 import { SymbolMapper } from '#/runescript/SymbolMapper.js';
-import { StrictFeatureLevel } from '#/compiler/StrictFeatureLevel.js';
+
+import { ScriptReference } from '#/compiler/writer/ScriptWriter.js';
 
 import { BinaryScriptWriter } from '#/runescript/writer/BinaryScriptWriter.js';
 import { JagFileScriptWriter } from '#/runescript/writer/JagFileScriptWriter.js';
 import { Js5PackScriptWriter } from '#/runescript/writer/Js5PackScriptWriter.js';
-
-export type ScriptReference = {
-    type: string;
-    id: number;
-};
 
 export function CompileServerScript(config?: {
     sourcePaths?: string[];
@@ -25,6 +26,7 @@ export function CompileServerScript(config?: {
     checkPointers?: boolean;
     features?: StrictFeatureLevel;
     optimizationLevel?: OptimizationLevel;
+    cache?: string;
     writer?: {
         jag?: {
             output: string;
@@ -89,10 +91,15 @@ export function CompileServerScript(config?: {
     loadSpecialSymbols(config.symbols['command'], config.symbols['runescript'], mapper, commandPointers, checkPointers);
 
     const compiler = new ServerScriptCompiler(sourcePaths, excludePaths, writer, commandPointers, config.symbols, mapper, config.features ?? {}, config.optimizationLevel);
+    if (config.cache) {
+        const options = [sourcePaths, excludePaths, checkPointers, config.features, config.optimizationLevel, config.symbols['command']];
+        const key = CompileCache.hash(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8') + JSON.stringify(options));
+        compiler.cache = new CompileCache(resolve(config.cache), key, mapper);
+    }
     compiler.setup();
     compiler.run('rs2');
 
-    return Array.from(writer.references, symbol => ({ type: symbol.type.representation, id: mapper.get(symbol) }));
+    return [...writer.references.values()];
 }
 
 function loadSpecialSymbols(commandInfo: CompilerTypeInfo, scriptInfo: CompilerTypeInfo, mapper: SymbolMapper, commandPointers: Map<string, PointerHolder>, checkPointers: boolean) {

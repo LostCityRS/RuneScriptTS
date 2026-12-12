@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
-import { RuneScript } from '#/compiler/codegen/script/RuneScript.js';
+import { ScriptSymbol } from '#/compiler/symbol/ScriptSymbol.js';
 
 import { IdProvider } from '#/compiler/writer/BaseScriptWriter.js';
 import { BinaryScriptWriter } from '#/runescript/writer/BinaryScriptWriter.js';
@@ -24,8 +24,8 @@ export class BinaryFileScriptWriter extends BinaryScriptWriter {
         }
     }
 
-    override outputScript(script: RuneScript, data: Buffer): void {
-        const id = this.idProvider.get(script.symbol);
+    override outputScript(symbol: ScriptSymbol, data: Uint8Array): void {
+        const id = this.idProvider.get(symbol);
         const scriptPath = path.join(this.output, String(id));
 
         fs.writeFileSync(scriptPath, data);

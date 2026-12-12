@@ -1,32 +1,34 @@
 import fs from 'fs';
 import path from 'path';
 
+import { CachedDiagnostic, CachedFile, CompileCache } from '#/compiler/CompileCache.js';
 import { ParserErrorListener } from '#/compiler/ParserErrorListener.js';
 
 import { CodeGenerator } from '#/compiler/codegen/CodeGenerator.js';
 
 import { RuneScript } from '#/compiler/codegen/script/RuneScript.js';
 
-import { PointerChecker } from '#/compiler/codegen/script/config/PointerChecker.js';
+import { PointerChecker, PointerSummary } from '#/compiler/codegen/script/config/PointerChecker.js';
 
 import { SymbolLoader } from '#/compiler/configuration/SymbolLoader.js';
 
 import { DynamicCommandHandler } from '#/compiler/configuration/command/DynamicCommandHandler.js';
 
+import { Diagnostic } from '#/compiler/diagnostics/Diagnostic.js';
 import { Diagnostics } from '#/compiler/diagnostics/Diagnostics.js';
 import { BaseDiagnosticsHandler, DiagnosticsHandler } from '#/compiler/diagnostics/DiagnosticsHandler.js';
 
 import { PointerHolder } from '#/compiler/pointer/PointerHolder.js';
 
-import { MacroProcessor, MacroRegistry, MacroExpansionSpan } from '#/compiler/preprocess/MacroProcessor.js';
+import { MacroExpansionSpan, MacroProcessor, MacroRegistry } from '#/compiler/preprocess/MacroProcessor.js';
 
 import { StrictFeatureLevel } from '#/compiler/StrictFeatureLevel.js';
 
 import { ScriptRegistration } from '#/compiler/semantics/ScriptRegistration.js';
 import { TypeChecking } from '#/compiler/semantics/TypeChecking.js';
 
-import { SymbolTable } from '#/compiler/symbol/SymbolTable.js';
 import { ScriptSymbol, ServerScriptSymbol } from '#/compiler/symbol/ScriptSymbol.js';
+import { SymbolTable } from '#/compiler/symbol/SymbolTable.js';
 import { SymbolType } from '#/compiler/symbol/SymbolType.js';
 
 import { CommandTrigger } from '#/compiler/trigger/CommandTrigger.js';
@@ -35,15 +37,34 @@ import { TriggerManager } from '#/compiler/trigger/TriggerManager.js';
 import { MetaType } from '#/compiler/type/MetaType.js';
 import { PrimitiveType } from '#/compiler/type/PrimitiveType.js';
 import { TupleType } from '#/compiler/type/TupleType.js';
-import type { Type } from '#/compiler/type/Type.js';
 import { TypeManager } from '#/compiler/type/TypeManager.js';
 
-import { ScriptWriter } from '#/compiler/writer/ScriptWriter.js';
+import { ScriptOutput, ScriptWriter } from '#/compiler/writer/ScriptWriter.js';
 
 import { ScriptFile } from '#/parser/ast/ScriptFile.js';
 
 import { ScriptParser } from '#/parser/parser/ScriptParser.js';
 import { StringCharStream } from '#/parser/parser/StringCharStream.js';
+
+type CompileUnit = {
+    file: string;
+    source: string;
+    hash: string;
+    cached: CachedFile | null;
+    node: ScriptFile | null;
+    scripts: RuneScript[];
+    symbols: Map<number, ScriptSymbol>;
+    lookups: Set<string>;
+    typeWarnings: readonly CachedDiagnostic[];
+    codegenWarnings: readonly CachedDiagnostic[];
+    outputs: (ScriptOutput | null)[];
+};
+
+type Macros = {
+    registry: MacroRegistry;
+    expansions: Map<string, MacroExpansionSpan[]>;
+    diagnostics: Diagnostics;
+};
 
 /**
  * An entry point for compiling scripts.
@@ -97,6 +118,8 @@ export class ScriptCompiler {
     public diagnosticsHandler: DiagnosticsHandler = ScriptCompiler.DEFAULT_DIAGNOSTICS_HANDLER;
 
     protected features: StrictFeatureLevel;
+
+    public cache: CompileCache | null = null;
 
     constructor(
         sourcePaths: string[],
@@ -235,147 +258,256 @@ export class ScriptCompiler {
      * Initializes the actual compile pipeline.
      */
     private compile(ext: string): void {
-        // 1) Parse all files.
-        const [parseSuccess, fileNodes] = this.parse(ext);
-        if (!parseSuccess) {
-            return;
-        }
-
-        // 2) Analyze the nodes.
-        const analyzeSuccess = this.analyze(fileNodes);
-        if (!analyzeSuccess) {
-            return;
-        }
-
-        // 3) Generate code
-        const [codeGenSuccess, scripts] = this.codegen(fileNodes);
-        if (!codeGenSuccess) {
-            return;
-        }
-
-        // 4) Check pointers
-        const pointerCheckSuccess = this.checkPointers(scripts);
-        if (!pointerCheckSuccess) {
-            return;
-        }
-
-        this.optimize(scripts);
-
-        // 5) Write scripts
-        this.write(scripts);
-    }
-
-    /**
-     * Parses all files in the source path and returns the parsed AST nodes.
-     */
-    private parse(ext: string): [boolean, ScriptFile[]] {
-        const diagnostics = new Diagnostics();
-        const fileNodes: ScriptFile[] = [];
-        let fileCount = 0;
-        // const start = performance.now();
-
-        const macroRegistry = new MacroRegistry();
-        const macroExpansionMap = new Map<string, MacroExpansionSpan[]>();
         const filesBySourcePath = this.sourcePaths.map(sourcePath => this.walkTopDown(sourcePath));
 
+        let macroHash = '';
+        if (this.cache && this.features.macros !== false) {
+            const macroFiles = filesBySourcePath.flat().filter(file => file.endsWith('.macro'));
+            macroHash = CompileCache.hash(JSON.stringify(macroFiles.map(file => [file, fs.readFileSync(file, 'utf8')])));
+        }
+
+        const units: CompileUnit[] = [];
+        for (const files of filesBySourcePath) {
+            for (const file of files) {
+                if (file.endsWith(`.${ext}`)) {
+                    const source = fs.readFileSync(file, 'utf8');
+                    const hash = this.cache ? CompileCache.hash(macroHash + source) : '';
+                    const entry = this.cache?.files.get(file);
+                    units.push({ file, source, hash, cached: entry?.hash === hash ? entry : null, node: null, scripts: [], symbols: new Map(), lookups: new Set(), typeWarnings: [], codegenWarnings: [], outputs: [] });
+                }
+            }
+        }
+
+        // 1) Parse all changed files.
+        const macros = this.parseMacros(filesBySourcePath);
+        if (
+            !this.parse(
+                units.filter(unit => !unit.cached),
+                macros
+            )
+        ) {
+            return;
+        }
+
+        // 2) Register all scripts.
+        const diagnostics = new Diagnostics();
+        const invalid: CompileUnit[] = [];
+        for (const unit of units) {
+            if (!unit.cached) {
+                this.register(unit, diagnostics);
+            } else if (!this.registerCached(unit)) {
+                invalid.push(unit);
+            }
+        }
+        this.registerSecondaryCommands();
+
+        // 3) Compile all changed files and anything that looks up a symbol they changed.
+        const symbols = this.cache?.changedSymbols(this.rootTable);
+        if (symbols?.size) {
+            invalid.push(...units.filter(unit => unit.cached && !invalid.includes(unit) && unit.cached.lookups.some(name => symbols.has(name))));
+        }
+        this.parse(invalid, macros);
+        for (const unit of invalid) {
+            unit.cached = null;
+            this.register(unit, diagnostics);
+        }
+        this.analyze(units, diagnostics);
+        this.diagnosticsHandler.handleTypeChecking?.(diagnostics);
+        if (diagnostics.hasErrors()) {
+            return;
+        }
+
+        const codegenDiagnostics = new Diagnostics();
+        this.codegen(units, codegenDiagnostics);
+        this.diagnosticsHandler.handleCodeGeneration?.(codegenDiagnostics);
+        if (codegenDiagnostics.hasErrors()) {
+            return;
+        }
+
+        if (this.commandPointers.size < 1) {
+            // Early return if there is no pointer information for any command.
+            return;
+        }
+
+        // 4) Check pointers, compiling any files where the pointers of a called script changed.
+        let pointerChecker: PointerChecker;
+        while (true) {
+            const pointerDiagnostics = new Diagnostics();
+            const cached = new Map<ScriptSymbol, PointerSummary>();
+            for (const unit of units) {
+                unit.cached?.scripts.forEach((script, i) => {
+                    if (script.pointers) {
+                        cached.set(unit.symbols.get(i)!, script.pointers);
+                    }
+                });
+            }
+            const order = units.flatMap<RuneScript | ScriptSymbol>(unit => (unit.cached ? [...unit.symbols.values()].filter(symbol => cached.has(symbol)) : unit.scripts));
+            pointerChecker = this.createPointerChecker(
+                pointerDiagnostics,
+                order.filter(script => script instanceof RuneScript),
+                cached,
+                order
+            );
+            pointerChecker.run();
+
+            const stale = units.filter(unit => unit.cached && ((pointerChecker.failed && pointerChecker.stale.size === 0) || [...unit.symbols.values()].some(symbol => pointerChecker.stale.has(symbol))));
+            if (stale.length === 0) {
+                this.diagnosticsHandler.handlePointerChecking?.(pointerDiagnostics);
+                if (pointerDiagnostics.hasErrors()) {
+                    return;
+                }
+                break;
+            }
+
+            const ignored = new Diagnostics();
+            this.parse(stale, macros);
+            for (const unit of stale) {
+                unit.cached = null;
+                this.register(unit, ignored);
+            }
+            this.analyze(stale, ignored);
+            this.codegen(stale, ignored);
+        }
+
+        const recompiled = units.filter(unit => !unit.cached);
+        const pointers = new Map<RuneScript, PointerSummary>();
+        for (const unit of recompiled) {
+            if (this.cache) {
+                for (const script of unit.scripts) {
+                    pointers.set(script, pointerChecker.summarize(script));
+                    if (script.subjectReference) {
+                        unit.lookups.add(script.subjectReference.name.split(':', 1)[0]);
+                    }
+                }
+            }
+            this.optimize(unit.scripts);
+        }
+
+        // 5) Write scripts
+        this.write(units);
+
+        if (this.cache && (recompiled.length > 0 || units.length !== this.cache.files.size)) {
+            this.saveCache(units, pointers, macros);
+        }
+    }
+
+    private saveCache(units: CompileUnit[], pointers: Map<RuneScript, PointerSummary>, macros: Macros): void {
+        const files = new Map<string, CachedFile>();
+        for (const unit of units) {
+            if (unit.cached) {
+                files.set(unit.file, unit.cached);
+                continue;
+            }
+
+            if (unit.typeWarnings.length + unit.codegenWarnings.length > 0 && macros.expansions.get(path.resolve(unit.file))?.length) {
+                continue;
+            }
+
+            files.set(unit.file, {
+                hash: unit.hash,
+                lookups: [...unit.lookups],
+                typeWarnings: unit.typeWarnings,
+                codegenWarnings: unit.codegenWarnings,
+                scripts: unit.node!.scripts.map(node => {
+                    const index = unit.scripts.findIndex(script => script.symbol === node.symbol);
+                    return {
+                        trigger: node.triggerType.identifier,
+                        name: node.nameString,
+                        parameters: node.parameters?.map(parameter => parameter.typeToken.text) ?? [],
+                        returns: node.returnTokens?.map(token => token.text) ?? [],
+                        pointers: pointers.get(unit.scripts[index]) ?? null,
+                        output: unit.outputs[index] ?? null
+                    };
+                })
+            });
+        }
+        this.cache!.save(this.rootTable, files);
+    }
+
+    private parseMacros(filesBySourcePath: string[][]): Macros {
+        const macros: Macros = { registry: new MacroRegistry(), expansions: new Map(), diagnostics: new Diagnostics() };
         if (this.features.macros !== false) {
-            this.attachMacroLookup(macroExpansionMap, macroRegistry);
+            this.attachMacroLookup(macros.expansions, macros.registry);
 
             for (const files of filesBySourcePath) {
                 for (const file of files) {
-                    if (!file.endsWith('.macro')) {
-                        continue;
+                    if (file.endsWith('.macro')) {
+                        MacroProcessor.parseMacroFile(file, macros.registry, macros.diagnostics);
                     }
-
-                    MacroProcessor.parseMacroFile(file, macroRegistry, diagnostics);
                 }
             }
         }
-
-        for (const files of filesBySourcePath) {
-            for (const file of files) {
-                if (!file.endsWith(`.${ext}`)) {
-                    continue;
-                }
-
-                //this.logger.debug(`Attempting to parse: ${file}.`);
-
-                const errorListener = new ParserErrorListener(file, diagnostics);
-                let node: ScriptFile | null = null;
-
-                if (this.features.macros !== false) {
-                    // macros enabled: need to expand them
-                    const rawSource = fs.readFileSync(file, 'utf8');
-                    const expandedResult = MacroProcessor.expandSourceWithMap(rawSource, macroRegistry, diagnostics, file);
-                    const expanded = expandedResult.text;
-                    macroExpansionMap.set(path.resolve(file), expandedResult.spans);
-
-                    const stream = StringCharStream.fromString(expanded);
-                    stream.name = file;
-
-                    node = ScriptParser.invokeParser(stream, parser => parser.scriptFile(), errorListener) as ScriptFile | null;
-                } else {
-                    // macros disabled
-                    node = ScriptParser.createScriptFile(file, errorListener);
-                }
-
-                if (node) {
-                    fileNodes.push(node);
-                }
-
-                fileCount++;
-            }
-        }
-        // const time = (performance.now() - start).toFixed(2);
-        // this.logger.debug(`Parsed ${fileCount} files in ${time}ms.`);
-        this.diagnosticsHandler.handleParse?.(diagnostics);
-
-        return [diagnostics.hasErrors() === false, fileNodes];
+        return macros;
     }
 
     /**
-     * Runs all [files] through the semantic analysis pipeline. If there were any errors,
-     * the program will be halted with the exit code `1`.
+     * Parses all [units] and stores the AST nodes.
      */
-    private analyze(files: ScriptFile[]): boolean {
-        const diagnostics = new Diagnostics();
+    private parse(units: CompileUnit[], macros: Macros): boolean {
+        const diagnostics = macros.diagnostics;
+        for (const unit of units) {
+            const errorListener = new ParserErrorListener(unit.file, diagnostics);
+            let source = unit.source;
 
-        // Script registration: This adds all scripts to the symbol table for lookup in the next phase.
-        // this.logger.debug("Starting script registration.");
-        // const scriptRegistrationStart = performance.now();
+            if (this.features.macros !== false) {
+                // macros enabled: need to expand them
+                const expanded = MacroProcessor.expandSourceWithMap(source, macros.registry, diagnostics, unit.file);
+                macros.expansions.set(path.resolve(unit.file), expanded.spans);
+                source = expanded.text;
+            }
 
-        const scriptRegistration = new ScriptRegistration(this.types, this.triggers, this.rootTable, diagnostics, this.features);
-        for (const file of files) {
-            // const fileStart = performance.now();
-            file.accept(scriptRegistration);
-            // const fileTime = (performance.now() - fileStart).toFixed(2);
-            // this.logger.debug(`Registered scripts in ${file.source.name} in ${fileTime}ms.`);
+            const stream = StringCharStream.fromString(source);
+            stream.name = unit.file;
+            unit.node = ScriptParser.invokeParser(stream, parser => parser.scriptFile(), errorListener) as ScriptFile | null;
         }
-
-        this.registerSecondaryCommands();
-
-        // const scriptRegistrationTime = (performance.now() - scriptRegistrationStart).toFixed(2);
-        // this.logger.debug(`Finished script registration in ${scriptRegistrationTime}ms.`);
-
-        // Type check: This does all major type checking.
-        // this.logger.debug("Starting type checking.");
-        // const typeStart = performance.now();
-
-        const typeChecking = new TypeChecking(this.types, this.triggers, this.rootTable, this.dynamicCommandHandlers, diagnostics, this.features);
-        for (const file of files) {
-            // const fileStart = performance.now();
-            file.accept(typeChecking);
-            // const fileTime = (performance.now() - fileStart).toFixed(2);
-            //this.logger.debug(`Type checked ${file.source.name} in ${fileTime}ms.`);
-        }
-
-        // const typeCheckingTime = (performance.now() - typeStart).toFixed(2);
-        // this.logger.debug(`Finished type checking in ${typeCheckingTime}ms.`);
-
-        // Call the diagnostics handler.
-        this.diagnosticsHandler.handleTypeChecking?.(diagnostics);
+        this.diagnosticsHandler.handleParse?.(diagnostics);
 
         return !diagnostics.hasErrors();
+    }
+
+    /**
+     * Adds all scripts in a file to the symbol table for lookup in the next phase.
+     */
+    private register(unit: CompileUnit, diagnostics: Diagnostics): void {
+        const existing = new Map(Array.from(unit.symbols.values(), symbol => [`[${symbol.trigger.identifier},${symbol.name}]`, symbol]));
+        this.rootTable.lookups = unit.lookups;
+        unit.node?.accept(new ScriptRegistration(this.types, this.triggers, this.rootTable, diagnostics, this.features, existing));
+        this.rootTable.lookups = null;
+    }
+
+    private registerCached(unit: CompileUnit): boolean {
+        const toType = (types: string[]) => TupleType.fromList(types.map(type => this.types.find(type, true)));
+        let valid = true;
+        unit.cached!.scripts.forEach((script, i) => {
+            const trigger = this.triggers.findOrNull(script.trigger)!;
+            const returns = script.returns.length > 0 || trigger.allowReturns ? toType(script.returns) : MetaType.Nothing;
+            const symbol = new ServerScriptSymbol(trigger, script.name, toType(script.parameters), returns);
+            if (this.rootTable.insert(SymbolType.serverScript(trigger), symbol)) {
+                unit.symbols.set(i, symbol);
+            } else {
+                valid = false;
+            }
+        });
+        return valid;
+    }
+
+    /**
+     * Runs all changed [units] through the semantic analysis pipeline.
+     */
+    private analyze(units: CompileUnit[], diagnostics: Diagnostics): void {
+        const typeChecking = new TypeChecking(this.types, this.triggers, this.rootTable, this.dynamicCommandHandlers, diagnostics, this.features);
+        for (const unit of units) {
+            if (unit.cached) {
+                this.reportCached(unit.cached.typeWarnings, diagnostics);
+                continue;
+            }
+
+            this.rootTable.lookups = unit.lookups;
+            const start = diagnostics.diagnostics.length;
+            unit.node?.accept(typeChecking);
+            unit.typeWarnings = diagnostics.diagnostics.slice(start);
+        }
+        this.rootTable.lookups = null;
     }
 
     private registerSecondaryCommands(): void {
@@ -409,85 +541,65 @@ export class ScriptCompiler {
     }
 
     /**
-     * Runs all [files] through the code generator. Returns a list of all generated [RuneScript].
-     * If there were any errors, the program will be halted with exit code `1`.
+     * Runs all changed [units] through the code generator.
      */
-    private codegen(files: ScriptFile[]): [boolean, RuneScript[]] {
-        const diagnostics = new Diagnostics();
+    private codegen(units: CompileUnit[], diagnostics: Diagnostics): void {
+        for (const unit of units) {
+            if (unit.cached) {
+                this.reportCached(unit.cached.codegenWarnings, diagnostics);
+                continue;
+            }
+            if (!unit.node) {
+                continue;
+            }
 
-        /**
-         * Run each file through the code generator and fetch the scripts from the generator
-         * and add to a list that we return.
-         */
-        const scripts: RuneScript[] = [];
-        // this.logger.debug("Starting codegen.");
-        // const codeGenStart = performance.now();
-        for (const file of files) {
-            // const fileStart = performance.now();
+            this.rootTable.lookups = unit.lookups;
             const codeGen = new CodeGenerator(this.rootTable, this.dynamicCommandHandlers, diagnostics);
-            file.accept(codeGen);
-            scripts.push(...codeGen.scripts);
-            // const fileTime = (performance.now() - fileStart).toFixed(2);
-            //this.logger.debug(`Generated code for ${file.source.name} in ${fileTime}ms.`);
+            const start = diagnostics.diagnostics.length;
+            unit.node.accept(codeGen);
+            unit.scripts = codeGen.scripts;
+            unit.codegenWarnings = diagnostics.diagnostics.slice(start);
         }
-        // const codeGenTime = (performance.now() - codeGenStart).toFixed(2);
-        // this.logger.debug(`Finished codegen in ${codeGenTime}ms.`);
-
-        // Call the diagnostics handler.
-        this.diagnosticsHandler.handleCodeGeneration?.(diagnostics);
-
-        return [diagnostics.hasErrors() === false, scripts];
+        this.rootTable.lookups = null;
     }
 
-    private checkPointers(scripts: RuneScript[]): boolean {
-        if (this.commandPointers.size < 1) {
-            // Early return if there is no pointer information for any command.
-            return false;
+    private reportCached(warnings: readonly CachedDiagnostic[], diagnostics: Diagnostics): void {
+        for (const { type, sourceLocation, message, messageArgs } of warnings) {
+            diagnostics.report(new Diagnostic(type, sourceLocation, message, ...messageArgs));
         }
-
-        const diagnostics = new Diagnostics();
-
-        const pointerChecker = this.createPointerChecker(diagnostics, scripts);
-        // this.logger.debug("Starting pointer checking.");
-        // const pointerCheckStart = performance.now();
-        pointerChecker.run();
-        // const pointerCheckTime = (performance.now() - pointerCheckStart).toFixed(2);
-        // this.logger.debug(`Finished pointer checking in ${pointerCheckTime}ms.`);
-
-        // Call the diagnostics handler.
-        this.diagnosticsHandler.handlePointerChecking?.(diagnostics);
-
-        return !diagnostics.hasErrors();
     }
 
-    protected createPointerChecker(diagnostics: Diagnostics, scripts: RuneScript[]): PointerChecker {
-        return new PointerChecker(diagnostics, scripts, this.commandPointers, this.features);
+    protected createPointerChecker(diagnostics: Diagnostics, scripts: RuneScript[], cached: Map<ScriptSymbol, PointerSummary>, order: (RuneScript | ScriptSymbol)[]): PointerChecker {
+        return new PointerChecker(diagnostics, scripts, this.commandPointers, this.features, cached, order);
     }
 
     protected optimize(scripts: RuneScript[]): void {}
 
     /**
-     * Runs all [scripts] through the [ScriptWriter].
+     * Runs all [units] through the [ScriptWriter].
      */
-    private write(scripts: RuneScript[]) {
-        // this.logger.debug("Starting script writing.");
-        // const scriptWriterStart = performance.now();
-        for (const script of scripts) {
-            if (this.isExcluded(script.sourceName)) {
-                // this.logger.debug(`Skipping writing of excluded file: ${script.sourceName}`);
+    private write(units: CompileUnit[]): void {
+        for (const unit of units) {
+            if (unit.cached) {
+                unit.cached.scripts.forEach((script, i) => {
+                    if (script.output) {
+                        this.scriptWriter.writeOutput(unit.symbols.get(i)!, script.output);
+                    }
+                });
                 continue;
             }
 
-            const sourcePath = this.sourcePaths.find(sourcePath => script.sourceName.startsWith(sourcePath + path.sep));
-            script.sourceName = path.relative(sourcePath, script.sourceName).replaceAll(path.sep, '/');
+            for (const script of unit.scripts) {
+                if (this.isExcluded(script.sourceName)) {
+                    unit.outputs.push(null);
+                    continue;
+                }
 
-            // const scriptWriteTimeStart = performance.now();
-            this.scriptWriter.write(script);
-            // const scriptWriteTime = (performance.now() - scriptWriteTimeStart).toFixed(2);
-            //this.logger.debug(`Wrote ${script.fullName} in ${scriptWriteTime}ms.`);
+                const sourcePath = this.sourcePaths.find(sourcePath => script.sourceName.startsWith(sourcePath + path.sep));
+                script.sourceName = path.relative(sourcePath, script.sourceName).replaceAll(path.sep, '/');
+                unit.outputs.push(this.scriptWriter.write(script));
+            }
         }
-        // const scriptWriterTime = (performance.now() - scriptWriterStart).toFixed(2);
-        // this.logger.debug(`Finished script writing in ${scriptWriterTime}ms.`);
     }
 
     /**

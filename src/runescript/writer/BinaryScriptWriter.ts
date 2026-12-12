@@ -19,6 +19,8 @@ import { VarBitType, VarNpcType, VarPlayerType, VarSharedType } from '#/compiler
 
 import { BaseScriptWriter, IdProvider } from '#/compiler/writer/BaseScriptWriter.js';
 
+import { ScriptOutput, ScriptReference } from '#/compiler/writer/ScriptWriter.js';
+
 import { ServerScriptOpcode } from '#/runescript/ServerScriptOpcode.js';
 
 import { ScriptVarType } from '#/runescript/type/ScriptVarType.js';
@@ -32,7 +34,8 @@ import { BinaryScriptWriterContext } from '#/runescript/writer/BinaryScriptWrite
 export abstract class BinaryScriptWriter extends BaseScriptWriter<BinaryScriptWriterContext> {
     private static readonly EQUALITY_OPCODES: Opcode<any>[] = [Opcode.BranchEquals, Opcode.BranchNot, Opcode.ObjBranchEquals, Opcode.ObjBranchNot];
 
-    readonly references = new Set<BasicSymbol>();
+    readonly references = new Map<string, ScriptReference>();
+    private data: Buffer;
 
     constructor(idProvider: IdProvider) {
         super(idProvider);
@@ -43,9 +46,10 @@ export abstract class BinaryScriptWriter extends BaseScriptWriter<BinaryScriptWr
      *
      * The `data` buffer is released automatically after the call to this function.
      */
-    abstract outputScript(script: RuneScript, data: Buffer): void;
+    abstract outputScript(symbol: ScriptSymbol, data: Uint8Array): void;
 
-    override write(script: RuneScript): void {
+    override write(script: RuneScript): ScriptOutput {
+        const references = new Map<string, ScriptReference>();
         for (const { instructions } of script.blocks) {
             for (let i = 0; i < instructions.length; i++) {
                 const { opcode, operand } = instructions[i];
@@ -57,20 +61,30 @@ export abstract class BinaryScriptWriter extends BaseScriptWriter<BinaryScriptWr
                     continue;
                 }
 
-                this.references.add(operand);
+                const reference = { type: operand.type.representation, id: this.idProvider.get(operand) };
+                references.set(`${reference.type}:${reference.id}`, reference);
             }
         }
 
-        super.write(script);
+        this.writeScript(script);
+
+        const output = { data: this.data, references: [...references.values()] };
+        this.writeOutput(script.symbol, output);
+        return output;
+    }
+
+    override writeOutput(symbol: ScriptSymbol, output: ScriptOutput): void {
+        this.outputScript(symbol, output.data);
+        for (const reference of output.references) {
+            const key = `${reference.type}:${reference.id}`;
+            if (!this.references.has(key)) {
+                this.references.set(key, reference);
+            }
+        }
     }
 
     protected override finishWrite(script: RuneScript, context: BinaryScriptWriterContext): void {
-        const buffer = context.finish();
-        try {
-            this.outputScript(script, buffer);
-        } finally {
-            // NO-OP, Node.js handles release automatically.
-        }
+        this.data = context.finish();
     }
 
     protected override createContext(script: RuneScript): BinaryScriptWriterContext {

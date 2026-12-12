@@ -41,6 +41,8 @@ By default it will read scripts from `../content/scripts`.
 After it runs, compiled output will be placed in `./data/pack/server`.  
 If that doesn't work for your use case, please see the config object you pass to CompileServerScript.
 
+To compile incrementally, set `cache` in the config object to a file path. Only scripts affected by a change will be compiled again.
+
 See [LostCityRS/Server](https://github.com/LostCityRS/Server) for a working example.
 
 ### Building RuneScriptTS
