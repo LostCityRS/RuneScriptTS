@@ -246,7 +246,7 @@ export class CodeGenerator extends AstVisitor<void> {
         const ifEnd = this.labelGenerator.generate('if_end');
 
         // Generate condition
-        this.generateCondition(ifStatement.condition, this.block, ifTrue);
+        this.generateCondition(ifStatement.condition, this.block, ifTrue, ifElse ?? ifEnd);
         this.instruction(Opcode.Branch, ifElse ?? ifEnd);
 
         // Bind the 'if_true' block and visit the statements within.
@@ -273,7 +273,7 @@ export class CodeGenerator extends AstVisitor<void> {
 
         // Bind the start block and generate the condition in it.
         const startBlock = this.bind(this.generateBlockLabel(whileStart));
-        this.generateCondition(whileStatement.condition, startBlock, whileBody);
+        this.generateCondition(whileStatement.condition, startBlock, whileBody, whileEnd);
         this.instruction(Opcode.Branch, whileEnd);
 
         // Generate the body and branch back up to the condition.
@@ -285,7 +285,7 @@ export class CodeGenerator extends AstVisitor<void> {
         this.bind(this.generateBlockLabel(whileEnd));
     }
 
-    private generateCondition(condition: Expression, block: Block, branchTrue: Label) {
+    private generateCondition(condition: Expression, block: Block, branchTrue: Label, branchFalse: Label | null) {
         if (condition instanceof BinaryExpression || condition instanceof ConditionExpression) {
             const isLogical = (CodeGenerator.LOGICAL_OPERATORS as readonly string[]).includes(condition.operator.text);
             if (!isLogical) {
@@ -314,21 +314,21 @@ export class CodeGenerator extends AstVisitor<void> {
 
                 // Figure out which labels should be true and false labels.
                 const trueLabel = condition.operator.text === CodeGenerator.LOGICAL_OR ? branchTrue : nextBlockLabel;
-                const falseLabel = condition.operator.text === CodeGenerator.LOGICAL_AND ? this.labelGenerator.generate('condition_and_fail') : null;
+                const falseLabel = condition.operator.text === CodeGenerator.LOGICAL_AND ? (branchFalse ?? this.labelGenerator.generate('condition_and_fail')) : null;
 
-                this.generateCondition(condition.left, block, trueLabel);
+                this.generateCondition(condition.left, block, trueLabel, falseLabel);
                 if (falseLabel != null) {
                     this.instruction(Opcode.Branch, falseLabel);
                 }
 
                 const nextBlock = this.bind(this.generateBlockLabel(nextBlockLabel));
-                this.generateCondition(condition.right, nextBlock, branchTrue);
-                if (falseLabel != null) {
+                this.generateCondition(condition.right, nextBlock, branchTrue, branchFalse);
+                if (falseLabel != null && falseLabel !== branchFalse) {
                     this.bind(this.generateBlockLabel(falseLabel));
                 }
             }
         } else if (condition instanceof ParenthesizedExpression) {
-            this.generateCondition(condition.expression, block, branchTrue);
+            this.generateCondition(condition.expression, block, branchTrue, branchFalse);
         } else {
             condition.reportError(this.diagnostics, DiagnosticMessage.INVALID_CONDITION, condition.constructor.name);
         }
