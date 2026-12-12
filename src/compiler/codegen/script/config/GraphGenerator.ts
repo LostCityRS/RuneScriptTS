@@ -71,16 +71,8 @@ export class GraphGenerator {
                      * branch if_end
                      */
                     if (this.allowPointerInversion) {
-                        if (instructionIdx + 1 >= block.instructions.length) {
-                            throw new Error('Invalid inverted conditional layout');
-                        }
-
-                        const next = block.instructions[instructionIdx + 1];
-                        const nextNode = this.getOrCreate(nodeCache, next);
-
-                        if (next.opcode !== Opcode.Branch) {
-                            throw new Error('Expected Branch opcode');
-                        }
+                        const nextNode =
+                            instructionIdx + 1 < block.instructions.length ? this.getOrCreate(nodeCache, block.instructions[instructionIdx + 1]) : this.firstInstruction(blocks[blockIdx + 1], nodeCache, blocks, blockIndex, firstValidByBlock);
 
                         const commandInst = block.instructions[instructionIdx - 2];
                         if (commandInst.opcode !== Opcode.Command) {
@@ -101,7 +93,7 @@ export class GraphGenerator {
                         if (instructionIdx + 1 < block.instructions.length) {
                             next = block.instructions[instructionIdx + 1];
                         } else if (blockIdx + 1 < blocks.length) {
-                            next = blocks[blockIdx + 1].instructions[0];
+                            next = this.firstInstruction(blocks[blockIdx + 1], nodeCache, blocks, blockIndex, firstValidByBlock).instruction!;
                         } else {
                             throw new Error('No next instruction');
                         }
@@ -116,7 +108,7 @@ export class GraphGenerator {
                     if (instructionIdx + 1 < block.instructions.length) {
                         next = block.instructions[instructionIdx + 1];
                     } else if (blockIdx + 1 < blocks.length) {
-                        next = blocks[blockIdx + 1].instructions[0];
+                        next = this.firstInstruction(blocks[blockIdx + 1], nodeCache, blocks, blockIndex, firstValidByBlock).instruction!;
                     } else {
                         throw new Error('No next instruction');
                     }
