@@ -41,7 +41,7 @@ export class RuneScript {
     public readonly switchTables: SwitchTable[] = [];
 
     constructor(
-        public readonly sourceName: string,
+        public sourceName: string,
         public readonly symbol: ScriptSymbol,
         public readonly subjectReference?: BasicSymbol
     ) {

@@ -479,6 +479,9 @@ export class ScriptCompiler {
                 continue;
             }
 
+            const sourcePath = this.sourcePaths.find(sourcePath => script.sourceName.startsWith(sourcePath + path.sep));
+            script.sourceName = path.relative(sourcePath, script.sourceName).replaceAll(path.sep, '/');
+
             // const scriptWriteTimeStart = performance.now();
             this.scriptWriter.write(script);
             // const scriptWriteTime = (performance.now() - scriptWriteTimeStart).toFixed(2);
