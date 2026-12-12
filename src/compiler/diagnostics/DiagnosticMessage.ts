@@ -44,6 +44,7 @@ export const DiagnosticMessage = {
     // Switch statement node specific
     SWITCH_INVALID_TYPE: "'%s' is not allowed within a switch statement.",
     SWITCH_DUPLICATE_DEFAULT: 'Duplicate default label.',
+    SWITCH_DUPLICATE_CASE: 'Duplicate case label is ignored because a later case uses the same value.',
     SWITCH_CASE_NOT_CONSTANT: 'Switch case value is not a constant expression.',
 
     // Assignment statement node specific

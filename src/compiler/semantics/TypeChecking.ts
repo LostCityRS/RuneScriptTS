@@ -295,7 +295,6 @@ export class TypeChecking extends AstVisitor<void> {
         this.checkTypeMatch(condition, type, condition.type ?? MetaType.Error);
 
         /**
-         * TODO: Check for duplicate case labels (other than default).
          * Visit all the cases, cases will be type checked here.
          */
         let defaultCase: SwitchCase | null = null;

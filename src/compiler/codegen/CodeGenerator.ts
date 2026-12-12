@@ -353,6 +353,7 @@ export class CodeGenerator extends AstVisitor<void> {
         }
 
         const lastCase = switchStatement.cases[switchStatement.cases.length - 1];
+        const seenKeys = new Map<any, Expression>();
         for (const caseEntry of switchStatement.cases) {
             // Generate a label if the case isn't a default case.
             const caseLabel = !caseEntry.isDefault
@@ -373,6 +374,9 @@ export class CodeGenerator extends AstVisitor<void> {
                     keyExpression.reportError(this.diagnostics, DiagnosticMessage.NULL_CONSTANT, keyExpression.constructor.name);
                     continue;
                 }
+
+                seenKeys.get(constantKey)?.reportWarning(this.diagnostics, DiagnosticMessage.SWITCH_DUPLICATE_CASE);
+                seenKeys.set(constantKey, keyExpression);
 
                 // Add the key to the temporary list of keys.
                 keys.push(constantKey);
