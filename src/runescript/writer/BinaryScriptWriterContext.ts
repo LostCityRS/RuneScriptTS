@@ -205,9 +205,7 @@ export class BinaryScriptWriterContext extends BaseScriptWriterContext {
     }
 
     private writeString(buf: Buffer, text: string, offset: number): number {
-        for (let i = 0; i < text.length; i++) {
-            buf.writeUInt8(text.charCodeAt(i) & 0xff, offset++);
-        }
+        offset += buf.write(text, offset, 'latin1');
         buf.writeUInt8(0, offset++);
         return offset;
     }

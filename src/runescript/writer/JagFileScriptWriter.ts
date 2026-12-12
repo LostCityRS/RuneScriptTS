@@ -32,54 +32,32 @@ export class JagFileScriptWriter extends BinaryScriptWriter {
     override outputScript(script: RuneScript, data: Buffer): void {
         const id = this.idProvider.get(script.symbol);
 
-        // Mimic Netty's retain() - store a copy.
-        this.buffers.set(id, Buffer.from(data));
+        this.buffers.set(id, data);
     }
 
     override close(): void {
-        const datPath = path.join(this.output, 'script.dat');
-        const idxPath = path.join(this.output, 'script.idx');
-
-        const dat = fs.openSync(datPath, 'w');
-        const idx = fs.openSync(idxPath, 'w');
-
-        try {
-            const keys = [...this.buffers.keys()].sort((a, b) => a - b);
-            const lastId = keys.length > 0 ? keys[keys.length - 1] : 0;
-
-            // Write number of entries (including gaps).
-            this.p4(dat, lastId + 1);
-            this.p4(idx, lastId + 1);
-
-            // Write version to '.dat'.
-            this.p4(dat, JagFileScriptWriter.VERSION);
-            for (let i = 0; i <= lastId; i++) {
-                const buffer = this.buffers.get(i);
-                if (!buffer) {
-                    // Gap, no size.
-                    this.p4(idx, 0);
-                    continue;
-                }
-
-                // Write the data to '.dat', and size to '.idx'.
-                this.p4(idx, buffer.length);
-                fs.writeSync(dat, buffer);
-            }
-        } finally {
-            fs.closeSync(dat);
-            fs.closeSync(idx);
+        let lastId = 0;
+        for (const id of this.buffers.keys()) {
+            lastId = Math.max(lastId, id);
         }
-    }
 
-    private p2(fd: number, num: number): void {
-        const buf = Buffer.allocUnsafe(2);
-        buf.writeUInt16BE(num & 0xffff, 0);
-        fs.writeSync(fd, buf);
-    }
+        const header = Buffer.alloc(8);
+        header.writeInt32BE(lastId + 1, 0);
+        header.writeInt32BE(JagFileScriptWriter.VERSION, 4);
 
-    private p4(fd: number, num: number): void {
-        const buf = Buffer.allocUnsafe(4);
-        buf.writeInt32BE(num, 0);
-        fs.writeSync(fd, buf);
+        const idx = Buffer.alloc((lastId + 2) * 4);
+        idx.writeInt32BE(lastId + 1, 0);
+
+        const dat: Buffer[] = [header];
+        for (let i = 0; i <= lastId; i++) {
+            const buffer = this.buffers.get(i);
+            if (buffer) {
+                idx.writeInt32BE(buffer.length, (i + 1) * 4);
+                dat.push(buffer);
+            }
+        }
+
+        fs.writeFileSync(path.join(this.output, 'script.dat'), Buffer.concat(dat));
+        fs.writeFileSync(path.join(this.output, 'script.idx'), idx);
     }
 }

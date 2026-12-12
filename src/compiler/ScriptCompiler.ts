@@ -495,6 +495,10 @@ export class ScriptCompiler {
      * Invalid [Path]s return with `false`.
      */
     private isExcluded(sourceName: string): boolean {
+        if (this.excludePaths.length === 0) {
+            return false;
+        }
+
         let sourcePath: string;
 
         try {
