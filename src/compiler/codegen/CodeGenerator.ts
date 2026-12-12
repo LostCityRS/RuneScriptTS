@@ -772,11 +772,29 @@ export class CodeGenerator extends AstVisitor<void> {
     }
 
     override visitJoinedStringExpression(joinedStringExpression: JoinedStringExpression): void {
-        this.visitNodes(joinedStringExpression.parts);
+        const parts = joinedStringExpression.parts;
+        let constant = '';
+        let segments = 0;
 
-        if (joinedStringExpression.parts.length > 1) {
+        for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            if (part instanceof BasicStringPart) {
+                this.lineInstruction(part);
+                constant += part.value;
+                if (!(parts[i + 1] instanceof BasicStringPart)) {
+                    this.instruction(Opcode.PushConstantString, constant, part.source);
+                    constant = '';
+                    segments++;
+                }
+            } else {
+                part.accept(this);
+                segments++;
+            }
+        }
+
+        if (segments > 1) {
             this.lineInstruction(joinedStringExpression);
-            this.instruction(Opcode.JoinString, joinedStringExpression.parts.length, joinedStringExpression.source);
+            this.instruction(Opcode.JoinString, segments, joinedStringExpression.source);
         }
     }
 
