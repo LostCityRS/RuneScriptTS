@@ -28,12 +28,10 @@ import { VarBitType, VarNpcType, VarPlayerType } from '#/compiler/type/wrapped/G
 
 type ScriptPointerAnalysis = {
     graph: InstructionNode[];
-    required: InstructionNode[][];
-    set: InstructionNode[][];
-    corrupted: InstructionNode[][];
-    setNodes: Set<InstructionNode>[];
-    corruptedNodes: Set<InstructionNode>[];
-    returns: InstructionNode[];
+    required: Int32Array;
+    set: Int32Array;
+    corrupted: Int32Array;
+    returns: Int32Array;
     staticLabelArgsByCall: Map<Instruction<any>, Map<number, ScriptSymbol>>;
 };
 
@@ -95,6 +93,10 @@ export class PointerChecker {
         private readonly commandPointers: Map<string, PointerHolder>,
         private readonly features: StrictFeatureLevel = {}
     ) {
+        if (PointerType.ALL.length > 32) {
+            throw new Error('Pointer types do not fit in a 32 bit mask.');
+        }
+
         this.scriptsBySymbol = new Map(scripts.map(s => [s.symbol, s]));
         this.graphGenerator = new GraphGenerator(commandPointers, this.features);
     }
@@ -150,17 +152,27 @@ export class PointerChecker {
         const script = this.scriptsBySymbol.get(symbol);
         if (!script) throw new Error(`Unable to find script from symbol: ${symbol.name}`);
 
+        this.pendingScripts.add(symbol);
+        const analysis = this.getAnalysis(script);
+        this.pendingScripts.delete(symbol);
+
+        const requiredMask = this.reach(analysis, analysis.required)[0];
+        const reached = this.reach(analysis, analysis.returns);
+        let corruptedMask = 0;
+        for (let i = 0; i < reached.length; i++) {
+            corruptedMask |= reached[i] & analysis.corrupted[i];
+        }
+        const unsetMask = reached[0] | corruptedMask;
+
         const required = new Set<PointerType>();
         const set = new Set<PointerType>();
         const corrupted = new Set<PointerType>();
-
-        this.pendingScripts.add(symbol);
-        for (const pointer of PointerType.ALL) {
-            if (this.requiresPointerScript(script, pointer)) required.add(pointer);
-            if (this.setsPointerScript(script, pointer)) set.add(pointer);
-            if (this.corruptsPointerScript(script, pointer)) corrupted.add(pointer);
+        for (let i = 0; i < PointerType.ALL.length; i++) {
+            const pointer = PointerType.ALL[i];
+            if ((requiredMask & (1 << i)) !== 0) required.add(pointer);
+            if ((unsetMask & (1 << i)) === 0) set.add(pointer);
+            if ((corruptedMask & (1 << i)) !== 0) corrupted.add(pointer);
         }
-        this.pendingScripts.delete(symbol);
 
         return { required, set, conditionalSet: false, corrupted };
     }
@@ -169,47 +181,66 @@ export class PointerChecker {
      * [RuneScript]
      */
     private validatePointers(script: RuneScript): void {
-        for (const pointer of PointerType.ALL) {
-            this.validatePointer(script, pointer);
+        const analysis = this.getAnalysis(script);
+        const reached = this.reach(analysis, analysis.required);
+        let invalid = 0;
+        for (let i = 0; i < reached.length; i++) {
+            invalid |= reached[i] & analysis.corrupted[i];
         }
+
+        for (let i = 0; i < PointerType.ALL.length; i++) {
+            const pointer = PointerType.ALL[i];
+            if ((invalid & (1 << i)) !== 0 || ((reached[0] & (1 << i)) !== 0 && !this.setsPointerTrigger(script, pointer))) {
+                this.reportPointer(script, pointer);
+            }
+        }
+    }
+
+    private reach(analysis: ScriptPointerAnalysis, starts: Int32Array): Int32Array {
+        const reached = new Int32Array(starts.length);
+        const stack: InstructionNode[] = [];
+        for (const node of analysis.graph) {
+            if (starts[node.index] !== 0) stack.push(node);
+        }
+
+        while (stack.length > 0) {
+            const node = stack.pop()!;
+            const pointers = starts[node.index] | reached[node.index];
+            for (const previous of node.previous) {
+                const added = pointers & ~analysis.set[previous.index] & ~reached[previous.index];
+                if (added !== 0) {
+                    reached[previous.index] |= added;
+                    stack.push(previous);
+                }
+            }
+        }
+
+        return reached;
     }
 
     /**
      * [RuneScript]
-     * Verifies that [pointer] is available everywhere that is it needed. If a pointer was deemed
-     * not valid, an error is reported to [diagnostics].
+     * Reports the error for a [pointer] that is not available everywhere that it is needed.
      */
-    private validatePointer(script: RuneScript, pointer: PointerType): void {
+    private reportPointer(script: RuneScript, pointer: PointerType): void {
         const analysis = this.getAnalysis(script);
-        const pointerIndex = this.pointerIndex(pointer);
-
+        const bit = 1 << this.pointerIndex(pointer);
         const graph = analysis.graph;
-        const required = analysis.required[pointerIndex];
-        const setNodes = analysis.setNodes[pointerIndex];
-        let corrupted = analysis.corrupted[pointerIndex];
-        let corruptedSet = analysis.corruptedNodes[pointerIndex];
-
-        // Check if the trigger implicitly defines the pointer.
-        if (!this.setsPointerTrigger(script, pointer)) {
-            /**
-             * If the trigger doesn't implicitly define the pointer we need to specify the starting
-             * node as corrupting it so that there is a path found, resulting in an error.
-             */
-            if (graph.length > 0 && !corruptedSet.has(graph[0])) {
-                corrupted = [...corrupted, graph[0]];
-                corruptedSet = new Set(corruptedSet);
-                corruptedSet.add(graph[0]);
-            }
-        }
 
         /**
-         * Attempt to find a path between any of the nodes that require the pointer and any node
+         * If the trigger doesn't implicitly define the pointer the starting node counts as
+         * corrupting it.
+         */
+        const startCorrupts = !this.setsPointerTrigger(script, pointer);
+
+        /**
+         * Find a path between any of the nodes that require the pointer and any node
          * that corrupt the pointer.
          */
         const path = this.findEdgePath(
-            required,
-            node => corruptedSet.has(node),
-            setNodes
+            graph.filter(node => (analysis.required[node.index] & bit) !== 0),
+            node => (analysis.corrupted[node.index] & bit) !== 0 || (startCorrupts && node === graph[0]),
+            node => (analysis.set[node.index] & bit) !== 0
         );
 
         /**
@@ -313,64 +344,24 @@ export class PointerChecker {
     }
 
     /**
-     * Checks if [RuneScript] requires the [pointer] to be called.
-     */
-    private requiresPointerScript(script: RuneScript, pointer: PointerType): boolean {
-        return this.requiresPointerPathScript(script, pointer) !== null;
-    }
-
-    /**
      * Finds a path from instructions that require [pointer] to the first node without passing through
      * an instruction that sets the pointer.
      */
     private requiresPointerPathScript(script: RuneScript, pointer: PointerType): InstructionNode[] | null {
         const analysis = this.getAnalysis(script);
-        const pointerIndex = this.pointerIndex(pointer);
-        const usages = analysis.required[pointerIndex];
+        const bit = 1 << this.pointerIndex(pointer);
 
-        return this.findEdgePath(usages, node => node === analysis.graph[0], analysis.setNodes[pointerIndex]);
-    }
-
-    /**
-     * Checks if [RuneScript] sets the [pointer] after being called.
-     */
-    private setsPointerScript(script: RuneScript, pointer: PointerType): boolean {
-        const analysis = this.getAnalysis(script);
-        const pointerIndex = this.pointerIndex(pointer);
-
-        return (
-            this.findEdgePath(
-                analysis.returns,
-                node => node === analysis.graph[0] || analysis.corruptedNodes[pointerIndex].has(node),
-                analysis.setNodes[pointerIndex]
-            ) === null
+        return this.findEdgePath(
+            analysis.graph.filter(node => (analysis.required[node.index] & bit) !== 0),
+            node => node === analysis.graph[0],
+            node => (analysis.set[node.index] & bit) !== 0
         );
     }
 
-    /**
-     * Checks if [RuneScript] corrupts the [pointer] after being called.
-     */
-    private corruptsPointerScript(script: RuneScript, pointer: PointerType): boolean {
-        const analysis = this.getAnalysis(script);
-        const pointerIndex = this.pointerIndex(pointer);
-
-        return (
-            this.findEdgePath(
-                analysis.returns,
-                node => analysis.corruptedNodes[pointerIndex].has(node),
-                analysis.setNodes[pointerIndex]
-            ) !== null
-        );
-    }
-
-    /**
-     * [InstructionNode]
-     * Checks if the instruction requires [pointer].
-     */
     /**
      * Attempts to find a path starting from any neighbors of any nodes within [starts].
      */
-    findEdgePath(starts: InstructionNode[], end: (node: InstructionNode) => boolean, blocked: Set<InstructionNode>): InstructionNode[] | null {
+    findEdgePath(starts: InstructionNode[], end: (node: InstructionNode) => boolean, blocked: (node: InstructionNode) => boolean): InstructionNode[] | null {
         if (!starts.length) return null;
 
         const sources = new Map<InstructionNode, InstructionNode | null>();
@@ -379,7 +370,7 @@ export class PointerChecker {
 
         for (const start of starts) {
             for (const neighbor of start.previous) {
-                if (blocked.has(neighbor)) continue;
+                if (blocked(neighbor)) continue;
                 if (!sources.has(neighbor)) {
                     startSource.set(neighbor, start);
                     sources.set(neighbor, null);
@@ -402,7 +393,7 @@ export class PointerChecker {
             }
 
             for (const neighbor of current.previous) {
-                if (blocked.has(neighbor)) continue;
+                if (blocked(neighbor)) continue;
                 if (!sources.has(neighbor)) {
                     sources.set(neighbor, current);
                     queue.push(neighbor);
@@ -421,26 +412,14 @@ export class PointerChecker {
         return index;
     }
 
-    private addPointer(target: InstructionNode[][], pointer: PointerType | null, node: InstructionNode): void {
-        if (!pointer) return;
-        target[this.pointerIndex(pointer)].push(node);
-    }
-
-    private addPointers(target: InstructionNode[][], pointers: Set<PointerType> | undefined, node: InstructionNode): void {
-        if (!pointers || pointers.size === 0) return;
-        for (const pointer of pointers) {
-            target[this.pointerIndex(pointer)].push(node);
-        }
-    }
-
-    private buildInstructionNodeMap(graph: InstructionNode[]): Map<Instruction<any>, InstructionNode> {
-        const map = new Map<Instruction<any>, InstructionNode>();
-        for (const node of graph) {
-            if (node.instruction) {
-                map.set(node.instruction, node);
+    private mask(pointers: Set<PointerType> | undefined): number {
+        let mask = 0;
+        if (pointers) {
+            for (const pointer of pointers) {
+                mask |= 1 << this.pointerIndex(pointer);
             }
         }
-        return map;
+        return mask;
     }
 
     private findPreviousNonLineInstruction(instructions: Instruction<any>[], startIndex: number): Instruction<any> | null {
@@ -520,11 +499,10 @@ export class PointerChecker {
         return result;
     }
 
-    private getJumpParamNodes(script: RuneScript, instructionToNode?: Map<Instruction<any>, InstructionNode>): Map<number, InstructionNode[]> {
+    private getJumpParamNodes(script: RuneScript): Map<number, InstructionNode[]> {
         const cached = this.jumpParamNodesByScript.get(script.symbol);
         if (cached) return cached;
 
-        const nodeMap = instructionToNode ?? this.buildInstructionNodeMap(this.getGraph(script));
         const paramIndexBySymbol = new Map<LocalVariableSymbol, number>();
         for (let i = 0; i < script.locals.parameters.length; i++) {
             paramIndexBySymbol.set(script.locals.parameters[i], i);
@@ -552,7 +530,7 @@ export class PointerChecker {
                 const paramType = script.locals.parameters[paramIndex]?.type;
                 if (!paramType || !this.isLabelType(paramType)) continue;
 
-                const node = nodeMap.get(inst);
+                const node = this.getGraph(script).find(graphNode => graphNode.instruction === inst);
                 if (!node) continue;
 
                 let list = jumpParamNodes.get(paramIndex);
@@ -571,12 +549,12 @@ export class PointerChecker {
     private requiresPointerAtNodes(script: RuneScript, pointer: PointerType, nodes: InstructionNode[]): boolean {
         if (!nodes.length) return false;
         const analysis = this.getAnalysis(script);
-        const pointerIndex = this.pointerIndex(pointer);
-        return this.findEdgePath(nodes, node => node === analysis.graph[0], analysis.setNodes[pointerIndex]) !== null;
+        const bit = 1 << this.pointerIndex(pointer);
+        return this.findEdgePath(nodes, node => node === analysis.graph[0], node => (analysis.set[node.index] & bit) !== 0) !== null;
     }
 
     private addStaticLabelRequirements(
-        required: InstructionNode[][],
+        required: Int32Array,
         callerNode: InstructionNode,
         calledSymbol: ScriptSymbol,
         staticLabelArgs: Map<number, ScriptSymbol>
@@ -594,7 +572,7 @@ export class PointerChecker {
             const labelPointers = this.getPointers(labelSymbol);
             for (const pointer of labelPointers.required) {
                 if (this.requiresPointerAtNodes(calledScript, pointer, nodes)) {
-                    this.addPointer(required, pointer, callerNode);
+                    required[callerNode.index] |= 1 << this.pointerIndex(pointer);
                 }
             }
         }
@@ -610,19 +588,18 @@ export class PointerChecker {
         }
 
         this.pendingAnalyses.add(script.symbol);
-        const instructionToNode = this.buildInstructionNodeMap(graph);
         const staticLabelArgsByCall = this.buildStaticLabelArgsByCall(script);
-        this.getJumpParamNodes(script, instructionToNode);
-        const pointerCount = PointerType.ALL.length;
-        const required: InstructionNode[][] = Array.from({ length: pointerCount }, () => []);
-        const set: InstructionNode[][] = Array.from({ length: pointerCount }, () => []);
-        const corrupted: InstructionNode[][] = Array.from({ length: pointerCount }, () => []);
-        const returns: InstructionNode[] = [];
+        this.getJumpParamNodes(script);
+        const required = new Int32Array(graph.length);
+        const set = new Int32Array(graph.length);
+        const corrupted = new Int32Array(graph.length);
+        const returns = new Int32Array(graph.length);
 
         try {
-            for (const node of graph) {
+            for (let i = 0; i < graph.length; i++) {
+                const node = graph[i];
                 if (node instanceof PointerInstructionNode) {
-                    this.addPointers(set, node.set, node);
+                    set[i] |= this.mask(node.set);
                     continue;
                 }
 
@@ -630,7 +607,7 @@ export class PointerChecker {
                 if (!inst) continue;
 
                 if (inst.opcode === Opcode.Return) {
-                    returns.push(node);
+                    returns[i] = -1;
                 }
 
                 switch (inst.opcode) {
@@ -638,10 +615,10 @@ export class PointerChecker {
                         const command = inst.operand as ScriptSymbol;
                         const pointers = this.commandPointers.get(command.name);
                         if (pointers) {
-                            this.addPointers(required, pointers.required, node);
-                            this.addPointers(corrupted, pointers.corrupted, node);
+                            required[i] |= this.mask(pointers.required);
+                            corrupted[i] |= this.mask(pointers.corrupted);
                             if (!pointers.conditionalSet) {
-                                this.addPointers(set, pointers.set, node);
+                                set[i] |= this.mask(pointers.set);
                             }
                         }
                         break;
@@ -651,9 +628,9 @@ export class PointerChecker {
                     case Opcode.Jump: {
                         const symbol = inst.operand as ScriptSymbol;
                         const pointers = this.getPointers(symbol);
-                        this.addPointers(required, pointers.required, node);
-                        this.addPointers(set, pointers.set, node);
-                        this.addPointers(corrupted, pointers.corrupted, node);
+                        required[i] |= this.mask(pointers.required);
+                        set[i] |= this.mask(pointers.set);
+                        corrupted[i] |= this.mask(pointers.corrupted);
                         const staticLabelArgs = staticLabelArgsByCall.get(inst);
                         if (staticLabelArgs) {
                             this.addStaticLabelRequirements(required, node, symbol, staticLabelArgs);
@@ -665,9 +642,9 @@ export class PointerChecker {
                         const symbol = inst.operand as BasicSymbol;
                         const type = symbol.type;
                         if (type instanceof VarPlayerType || type instanceof VarBitType) {
-                            this.addPointer(required, PointerType.ACTIVE_PLAYER, node);
+                            required[i] |= 1 << this.pointerIndex(PointerType.ACTIVE_PLAYER);
                         } else if (type instanceof VarNpcType) {
-                            this.addPointer(required, PointerType.ACTIVE_NPC, node);
+                            required[i] |= 1 << this.pointerIndex(PointerType.ACTIVE_NPC);
                         }
                         break;
                     }
@@ -676,9 +653,9 @@ export class PointerChecker {
                         const symbol = inst.operand as BasicSymbol;
                         const type = symbol.type;
                         if (type instanceof VarPlayerType || type instanceof VarBitType) {
-                            this.addPointer(required, symbol.isProtected ? PointerType.P_ACTIVE_PLAYER : PointerType.ACTIVE_PLAYER, node);
+                            required[i] |= 1 << this.pointerIndex(symbol.isProtected ? PointerType.P_ACTIVE_PLAYER : PointerType.ACTIVE_PLAYER);
                         } else if (type instanceof VarNpcType) {
-                            this.addPointer(required, PointerType.ACTIVE_NPC, node);
+                            required[i] |= 1 << this.pointerIndex(PointerType.ACTIVE_NPC);
                         }
                         break;
                     }
@@ -687,9 +664,9 @@ export class PointerChecker {
                         const symbol = inst.operand as BasicSymbol;
                         const type = symbol.type;
                         if (type instanceof VarPlayerType || type instanceof VarBitType) {
-                            this.addPointer(required, PointerType.ACTIVE_PLAYER2, node);
+                            required[i] |= 1 << this.pointerIndex(PointerType.ACTIVE_PLAYER2);
                         } else if (type instanceof VarNpcType) {
-                            this.addPointer(required, PointerType.ACTIVE_NPC2, node);
+                            required[i] |= 1 << this.pointerIndex(PointerType.ACTIVE_NPC2);
                         }
                         break;
                     }
@@ -698,9 +675,9 @@ export class PointerChecker {
                         const symbol = inst.operand as BasicSymbol;
                         const type = symbol.type;
                         if (type instanceof VarPlayerType || type instanceof VarBitType) {
-                            this.addPointer(required, symbol.isProtected ? PointerType.P_ACTIVE_PLAYER2 : PointerType.ACTIVE_PLAYER2, node);
+                            required[i] |= 1 << this.pointerIndex(symbol.isProtected ? PointerType.P_ACTIVE_PLAYER2 : PointerType.ACTIVE_PLAYER2);
                         } else if (type instanceof VarNpcType) {
-                            this.addPointer(required, PointerType.ACTIVE_NPC2, node);
+                            required[i] |= 1 << this.pointerIndex(PointerType.ACTIVE_NPC2);
                         }
                         break;
                     }
@@ -713,44 +690,27 @@ export class PointerChecker {
             this.pendingAnalyses.delete(script.symbol);
         }
 
-        const analysis: ScriptPointerAnalysis = {
-            graph,
-            required,
-            set,
-            corrupted,
-            setNodes: set.map(nodes => new Set(nodes)),
-            corruptedNodes: corrupted.map(nodes => new Set(nodes)),
-            returns,
-            staticLabelArgsByCall
-        };
+        const analysis: ScriptPointerAnalysis = { graph, required, set, corrupted, returns, staticLabelArgsByCall };
 
         this.scriptAnalyses.set(script.symbol, analysis);
         return analysis;
     }
 
     private createEmptyAnalysis(graph: InstructionNode[]): ScriptPointerAnalysis {
-        const pointerCount = PointerType.ALL.length;
-        const required: InstructionNode[][] = Array.from({ length: pointerCount }, () => []);
-        const set: InstructionNode[][] = Array.from({ length: pointerCount }, () => []);
-        const corrupted: InstructionNode[][] = Array.from({ length: pointerCount }, () => []);
-        const returns: InstructionNode[] = [];
-        const staticLabelArgsByCall = new Map<Instruction<any>, Map<number, ScriptSymbol>>();
-
-        for (const node of graph) {
-            if (node.instruction?.opcode === Opcode.Return) {
-                returns.push(node);
+        const returns = new Int32Array(graph.length);
+        for (let i = 0; i < graph.length; i++) {
+            if (graph[i].instruction?.opcode === Opcode.Return) {
+                returns[i] = -1;
             }
         }
 
         return {
             graph,
-            required,
-            set,
-            corrupted,
-            setNodes: set.map(nodes => new Set(nodes)),
-            corruptedNodes: corrupted.map(nodes => new Set(nodes)),
+            required: new Int32Array(graph.length),
+            set: new Int32Array(graph.length),
+            corrupted: new Int32Array(graph.length),
             returns,
-            staticLabelArgsByCall
+            staticLabelArgsByCall: new Map()
         };
     }
 }

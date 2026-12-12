@@ -169,6 +169,10 @@ export class GraphGenerator {
             }
         }
 
+        for (let i = 0; i < nodes.length; i++) {
+            nodes[i].index = i;
+        }
+
         return nodes;
     }
 
