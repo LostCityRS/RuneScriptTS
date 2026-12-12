@@ -246,21 +246,20 @@ export class CodeGenerator extends AstVisitor<void> {
         const ifEnd = this.labelGenerator.generate('if_end');
 
         // Generate condition
-        this.generateCondition(ifStatement.condition, this.block, ifTrue, ifElse ?? ifEnd);
+        this.generateCondition(ifStatement.condition, this.block, ifTrue);
+        this.instruction(Opcode.Branch, ifElse ?? ifEnd);
 
         // Bind the 'if_true' block and visit the statements within.
         this.bind(this.generateBlockLabel(ifTrue));
         this.visitNodeOrNull(ifStatement.thenStatement);
-        this.instruction(Opcode.Branch, ifEnd);
 
         // Handle else statement if it exists.
         if (ifElse != null) {
+            this.instruction(Opcode.Branch, ifEnd);
+
             // Bind the 'if_else' block and visit the statements within.
             this.bind(this.generateBlockLabel(ifElse));
             this.visitNodeOrNull(ifStatement.elseStatement);
-
-            // Branch to the 'if_end' label.
-            this.instruction(Opcode.Branch, ifEnd);
         }
 
         // Bind the 'if_end' block.
@@ -274,7 +273,8 @@ export class CodeGenerator extends AstVisitor<void> {
 
         // Bind the start block and generate the condition in it.
         const startBlock = this.bind(this.generateBlockLabel(whileStart));
-        this.generateCondition(whileStatement.condition, startBlock, whileBody, whileEnd);
+        this.generateCondition(whileStatement.condition, startBlock, whileBody);
+        this.instruction(Opcode.Branch, whileEnd);
 
         // Generate the body and branch back up to the condition.
         this.bind(this.generateBlockLabel(whileBody));
@@ -285,7 +285,7 @@ export class CodeGenerator extends AstVisitor<void> {
         this.bind(this.generateBlockLabel(whileEnd));
     }
 
-    private generateCondition(condition: Expression, block: Block, branchTrue: Label, branchFalse: Label) {
+    private generateCondition(condition: Expression, block: Block, branchTrue: Label) {
         if (condition instanceof BinaryExpression || condition instanceof ConditionExpression) {
             const isLogical = (CodeGenerator.LOGICAL_OPERATORS as readonly string[]).includes(condition.operator.text);
             if (!isLogical) {
@@ -306,23 +306,29 @@ export class CodeGenerator extends AstVisitor<void> {
                 this.visitNodeOrNull(condition.left);
                 this.visitNodeOrNull(condition.right);
 
-                // Add the true branch opcode and false branch instructions.
+                // Add the true branch opcode instruction.
                 this.instruction(branchOpcode, branchTrue, undefined, block);
-                this.instruction(Opcode.Branch, branchFalse, undefined, block);
             } else {
                 // Generate the label for the next block.
                 const nextBlockLabel = condition.operator.text === CodeGenerator.LOGICAL_OR ? this.labelGenerator.generate('condition_or') : this.labelGenerator.generate('condition_and');
 
                 // Figure out which labels should be true and false labels.
                 const trueLabel = condition.operator.text === CodeGenerator.LOGICAL_OR ? branchTrue : nextBlockLabel;
-                const falseLabel = condition.operator.text === CodeGenerator.LOGICAL_OR ? nextBlockLabel : branchFalse;
+                const falseLabel = condition.operator.text === CodeGenerator.LOGICAL_AND ? this.labelGenerator.generate('condition_and_fail') : null;
 
-                this.generateCondition(condition.left, block, trueLabel, falseLabel);
+                this.generateCondition(condition.left, block, trueLabel);
+                if (falseLabel != null) {
+                    this.instruction(Opcode.Branch, falseLabel);
+                }
+
                 const nextBlock = this.bind(this.generateBlockLabel(nextBlockLabel));
-                this.generateCondition(condition.right, nextBlock, branchTrue, branchFalse);
+                this.generateCondition(condition.right, nextBlock, branchTrue);
+                if (falseLabel != null) {
+                    this.bind(this.generateBlockLabel(falseLabel));
+                }
             }
         } else if (condition instanceof ParenthesizedExpression) {
-            this.generateCondition(condition.expression, block, branchTrue, branchFalse);
+            this.generateCondition(condition.expression, block, branchTrue);
         } else {
             condition.reportError(this.diagnostics, DiagnosticMessage.INVALID_CONDITION, condition.constructor.name);
         }
@@ -346,6 +352,7 @@ export class CodeGenerator extends AstVisitor<void> {
             this.instruction(Opcode.Branch, switchDefault ?? switchEnd);
         }
 
+        const lastCase = switchStatement.cases[switchStatement.cases.length - 1];
         for (const caseEntry of switchStatement.cases) {
             // Generate a label if the case isn't a default case.
             const caseLabel = !caseEntry.isDefault
@@ -377,7 +384,9 @@ export class CodeGenerator extends AstVisitor<void> {
             // Generate the block for the case and then add the code within it.
             this.bind(this.generateBlockLabel(caseLabel));
             this.visitNodes(caseEntry.statements);
-            this.instruction(Opcode.Branch, switchEnd);
+            if (caseEntry !== lastCase) {
+                this.instruction(Opcode.Branch, switchEnd);
+            }
         }
 
         // Bind the switch end block that all cases jump to (no fallthrough).
