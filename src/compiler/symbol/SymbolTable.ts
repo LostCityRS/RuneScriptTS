@@ -77,31 +77,21 @@ export class SymbolTable {
      */
     findAll<T extends RuneScriptSymbol>(name: string, type?: { new (...args: any[]): T }): T[] {
         const results: T[] = [];
-        for (const symbol of this.findAllIter(name, type)) {
-            results.push(symbol);
-        }
-        return results;
-    }
-
-    /**
-     * Iterates all symbols with the given name,
-     * optionally restricted by kind.
-     */
-    *findAllIter<T extends RuneScriptSymbol>(name: string, type?: { new (...args: any[]): T }): IterableIterator<T> {
-        const basic = this.basicSymbolsByName.get(name.toLowerCase().replace(/\s+/g, '_')) ?? [];
-        const exact = this.exactSymbolsByName.get(name) ?? [];
-        let basicIndex = 0;
-        let exactIndex = 0;
-        while (basicIndex < basic.length || exactIndex < exact.length) {
-            const useBasic = exactIndex >= exact.length || (basicIndex < basic.length && basic[basicIndex].order < exact[exactIndex].order);
-            const symbol = (useBasic ? basic[basicIndex++] : exact[exactIndex++]).symbol;
-            if (symbol && (!type || symbol instanceof type)) {
-                yield symbol as T;
+        const basicName = name.toLowerCase().replace(/\s+/g, '_');
+        for (let table: SymbolTable | null = this; table; table = table.parent) {
+            const basic = table.basicSymbolsByName.get(basicName) ?? [];
+            const exact = table.exactSymbolsByName.get(name) ?? [];
+            let basicIndex = 0;
+            let exactIndex = 0;
+            while (basicIndex < basic.length || exactIndex < exact.length) {
+                const useBasic = exactIndex >= exact.length || (basicIndex < basic.length && basic[basicIndex].order < exact[exactIndex].order);
+                const symbol = (useBasic ? basic[basicIndex++] : exact[exactIndex++]).symbol;
+                if (symbol && (!type || symbol instanceof type)) {
+                    results.push(symbol as T);
+                }
             }
         }
-        if (this.parent) {
-            yield* this.parent.findAllIter(name, type);
-        }
+        return results;
     }
 
     /**

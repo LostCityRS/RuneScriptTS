@@ -959,7 +959,7 @@ export class TypeChecking extends AstVisitor<void> {
     override visitGameVariableExpression(gameVariableExpression: GameVariableExpression): void {
         const name = gameVariableExpression.name.text;
         let symbol: BasicSymbol | null = null;
-        for (const sym of this.rootTable.findAllIter<BasicSymbol>(name, BasicSymbol)) {
+        for (const sym of this.rootTable.findAll<BasicSymbol>(name, BasicSymbol)) {
             if (sym.type instanceof GameVarType) {
                 symbol = sym;
                 break;
@@ -1290,7 +1290,7 @@ export class TypeChecking extends AstVisitor<void> {
         let symbol: RuneScriptSymbol | null = null;
         let symbolType: Type | null = null;
 
-        for (const temp of this.table.findAllIter<RuneScriptSymbol>(name)) {
+        for (const temp of this.table.findAll<RuneScriptSymbol>(name)) {
             const tempType = this.symbolToType(temp);
             if (!tempType) continue;
 
