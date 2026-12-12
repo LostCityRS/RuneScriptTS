@@ -3,15 +3,19 @@ import { resolve } from 'path';
 import { PointerHolder } from '#/compiler/pointer/PointerHolder.js';
 import { PointerType } from '#/compiler/pointer/PointerType.js';
 
-import { ScriptWriter } from '#/compiler/writer/ScriptWriter.js';
-
 import { CompilerTypeInfo } from '#/runescript/CompilerTypeInfo.js';
 import { ServerScriptCompiler } from '#/runescript/ServerScriptCompiler.js';
 import { SymbolMapper } from '#/runescript/SymbolMapper.js';
 import { StrictFeatureLevel } from '#/compiler/StrictFeatureLevel.js';
 
+import { BinaryScriptWriter } from '#/runescript/writer/BinaryScriptWriter.js';
 import { JagFileScriptWriter } from '#/runescript/writer/JagFileScriptWriter.js';
 import { Js5PackScriptWriter } from '#/runescript/writer/Js5PackScriptWriter.js';
+
+export type ScriptReference = {
+    type: string;
+    id: number;
+};
 
 export function CompileServerScript(config?: {
     sourcePaths?: string[];
@@ -27,7 +31,7 @@ export function CompileServerScript(config?: {
             output: string;
         };
     };
-}) {
+}): ScriptReference[] {
     if (typeof config.symbols === 'undefined' || typeof config.symbols['command'] === 'undefined' || typeof config.symbols['runescript'] === 'undefined') {
         throw new Error('Core symbols missing from compiler. Please provide command and runescript symbols.');
     }
@@ -69,7 +73,7 @@ export function CompileServerScript(config?: {
     excludePaths.map(p => resolve(p));
 
     const mapper = new SymbolMapper();
-    let writer: ScriptWriter;
+    let writer: BinaryScriptWriter;
 
     if (jagWriterConfig) {
         writer = new JagFileScriptWriter(resolve(jagWriterConfig.output), mapper);
@@ -85,6 +89,8 @@ export function CompileServerScript(config?: {
     const compiler = new ServerScriptCompiler(sourcePaths, excludePaths, writer, commandPointers, config.symbols, mapper, config.features ?? {});
     compiler.setup();
     compiler.run('rs2');
+
+    return Array.from(writer.references, symbol => ({ type: symbol.type.representation, id: mapper.get(symbol) }));
 }
 
 function loadSpecialSymbols(commandInfo: CompilerTypeInfo, scriptInfo: CompilerTypeInfo, mapper: SymbolMapper, commandPointers: Map<string, PointerHolder>, checkPointers: boolean) {

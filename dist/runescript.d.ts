@@ -15,7 +15,12 @@ export declare function CompileServerScript(config?: {
             output: string;
         };
     };
-}): void;
+}): ScriptReference[];
+
+export declare type ScriptReference = {
+    type: string;
+    id: number;
+};
 
 export declare type StrictFeatureLevel = {
     booleans?: boolean;

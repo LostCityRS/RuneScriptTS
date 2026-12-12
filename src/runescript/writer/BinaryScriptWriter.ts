@@ -30,6 +30,10 @@ import { BinaryScriptWriterContext } from '#/runescript/writer/BinaryScriptWrite
  * must override [outputScript] to handle the binary output for each script.
  */
 export abstract class BinaryScriptWriter extends BaseScriptWriter<BinaryScriptWriterContext> {
+    private static readonly EQUALITY_OPCODES: Opcode<any>[] = [Opcode.BranchEquals, Opcode.BranchNot, Opcode.ObjBranchEquals, Opcode.ObjBranchNot];
+
+    readonly references = new Set<BasicSymbol>();
+
     constructor(idProvider: IdProvider) {
         super(idProvider);
     }
@@ -40,6 +44,25 @@ export abstract class BinaryScriptWriter extends BaseScriptWriter<BinaryScriptWr
      * The `data` buffer is released automatically after the call to this function.
      */
     abstract outputScript(script: RuneScript, data: Buffer): void;
+
+    override write(script: RuneScript): void {
+        for (const { instructions } of script.blocks) {
+            for (let i = 0; i < instructions.length; i++) {
+                const { opcode, operand } = instructions[i];
+                if (opcode !== Opcode.PushConstantSymbol || !(operand instanceof BasicSymbol) || operand.type instanceof MetaType.Type) {
+                    continue;
+                }
+
+                if (BinaryScriptWriter.EQUALITY_OPCODES.includes(instructions[i + 1]?.opcode)) {
+                    continue;
+                }
+
+                this.references.add(operand);
+            }
+        }
+
+        super.write(script);
+    }
 
     protected override finishWrite(script: RuneScript, context: BinaryScriptWriterContext): void {
         const buffer = context.finish();
