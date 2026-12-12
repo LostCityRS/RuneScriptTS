@@ -1,4 +1,4 @@
-import { ANTLRErrorListener, CharStream, CommonTokenStream, ParserRuleContext, RecognitionException, Recognizer, type ATNConfigSet, type BitSet, type DFA, type Parser } from 'antlr4ng';
+import { ANTLRErrorListener, CommonTokenStream, ParserRuleContext, RecognitionException, Recognizer, type ATNConfigSet, type BitSet, type DFA, type Parser } from 'antlr4ng';
 
 import { RuneScriptLexer } from '#/antlr/RuneScriptLexer.js';
 import { RuneScriptParser } from '#/antlr/RuneScriptParser.js';
@@ -76,6 +76,7 @@ import { SwitchStatement } from '#/parser/ast/statement/SwitchStatement.js';
 import { WhileStatement } from '#/parser/ast/statement/WhileStatement.js';
 
 import { ScriptParser } from '#/parser/parser/ScriptParser.js';
+import { StringCharStream } from '#/parser/parser/StringCharStream.js';
 import { AstBuilder } from '#/parser/parser/AstBuilder.js';
 
 /**
@@ -1070,7 +1071,7 @@ export class TypeChecking extends AstVisitor<void> {
     }
 
     private parseConstantExpressionTree(value: string): ParserRuleContext | null {
-        const stream = CharStream.fromString(value);
+        const stream = StringCharStream.fromString(value);
         const lexer = new RuneScriptLexer(stream);
         const tokens = new CommonTokenStream(lexer);
         const parser = new RuneScriptParser(tokens);
@@ -1217,7 +1218,7 @@ export class TypeChecking extends AstVisitor<void> {
 
         // Invoke the parser to parse the text within the string.
         const errorListener = new ParserErrorListener(name, this.diagnostics, line - 1, column);
-        const stream = CharStream.fromString(stringLiteral.value);
+        const stream = StringCharStream.fromString(stringLiteral.value);
         stream.name = name;
         const clientScriptExpression = ScriptParser.invokeParser(stream, (parser: RuneScriptParser) => parser.clientScript(), errorListener, line - 1, column) as ClientScriptExpression | null;
 

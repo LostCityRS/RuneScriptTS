@@ -464,6 +464,10 @@ export class AstBuilder extends RuneScriptParserVisitor<Node> {
      * @return The string with all escape sequences replaced.
      */
     private unescape(value: string): string {
+        if (!value.includes('\\')) {
+            return value;
+        }
+
         let result = '';
         for (let i = 0; i < value.length; i += 1) {
             const current = value[i];

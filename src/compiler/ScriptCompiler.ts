@@ -1,8 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 
-import { CharStream } from 'antlr4ng';
-
 import { ParserErrorListener } from '#/compiler/ParserErrorListener.js';
 
 import { CodeGenerator } from '#/compiler/codegen/CodeGenerator.js';
@@ -45,6 +43,7 @@ import { ScriptWriter } from '#/compiler/writer/ScriptWriter.js';
 import { ScriptFile } from '#/parser/ast/ScriptFile.js';
 
 import { ScriptParser } from '#/parser/parser/ScriptParser.js';
+import { StringCharStream } from '#/parser/parser/StringCharStream.js';
 
 /**
  * An entry point for compiling scripts.
@@ -311,7 +310,7 @@ export class ScriptCompiler {
                     const expanded = expandedResult.text;
                     macroExpansionMap.set(path.resolve(file), expandedResult.spans);
 
-                    const stream = CharStream.fromString(expanded);
+                    const stream = StringCharStream.fromString(expanded);
                     stream.name = file;
 
                     node = ScriptParser.invokeParser(stream, parser => parser.scriptFile(), errorListener) as ScriptFile | null;

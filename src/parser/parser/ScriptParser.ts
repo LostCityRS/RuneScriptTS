@@ -11,30 +11,31 @@ import { ScriptFile } from '#/parser/ast/ScriptFile.js';
 import { Script } from '#/parser/ast/Scripts.js';
 
 import { AstBuilder } from '#/parser/parser/AstBuilder.js';
+import { StringCharStream } from '#/parser/parser/StringCharStream.js';
 
 export class ScriptParser {
     public static createScriptFile(inputPath: string, errorListener?: ANTLRErrorListener): ScriptFile | null {
         const source = readFileSync(inputPath, 'utf8');
-        const stream = CharStream.fromString(source);
+        const stream = StringCharStream.fromString(source);
         stream.name = inputPath;
         return this.invokeParser(stream, parser => parser.scriptFile(), errorListener) as ScriptFile | null;
     }
 
     public static async createScriptFileAsync(inputPath: string, errorListener?: ANTLRErrorListener): Promise<ScriptFile | null> {
         const source = await readFile(inputPath, 'utf8');
-        const stream = CharStream.fromString(source);
+        const stream = StringCharStream.fromString(source);
         stream.name = inputPath;
         return this.invokeParser(stream, parser => parser.scriptFile(), errorListener) as ScriptFile | null;
     }
 
     public static createScriptFileFromString(scriptFile: string, errorListener?: ANTLRErrorListener): ScriptFile | null {
-        const stream = CharStream.fromString(scriptFile);
+        const stream = StringCharStream.fromString(scriptFile);
         stream.name = '<source>';
         return this.invokeParser(stream, parser => parser.scriptFile(), errorListener) as ScriptFile | null;
     }
 
     public static createScript(script: string, errorListener?: ANTLRErrorListener): Script | null {
-        const stream = CharStream.fromString(script);
+        const stream = StringCharStream.fromString(script);
         stream.name = '<source>';
         return this.invokeParser(stream, parser => parser.script(), errorListener) as Script | null;
     }
