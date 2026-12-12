@@ -7,6 +7,7 @@ export declare function CompileServerScript(config?: {
     excludePaths?: string[];
     checkPointers?: boolean;
     features?: StrictFeatureLevel;
+    optimizationLevel?: 0 | 1 | 2;
     writer?: {
         jag?: {
             output: string;

@@ -5,6 +5,7 @@ import { PointerType } from '#/compiler/pointer/PointerType.js';
 
 import { CompilerTypeInfo } from '#/runescript/CompilerTypeInfo.js';
 import { ServerScriptCompiler } from '#/runescript/ServerScriptCompiler.js';
+import { OptimizationLevel } from '#/runescript/ServerScriptOptimizer.js';
 import { SymbolMapper } from '#/runescript/SymbolMapper.js';
 import { StrictFeatureLevel } from '#/compiler/StrictFeatureLevel.js';
 
@@ -23,6 +24,7 @@ export function CompileServerScript(config?: {
     excludePaths?: string[];
     checkPointers?: boolean;
     features?: StrictFeatureLevel;
+    optimizationLevel?: OptimizationLevel;
     writer?: {
         jag?: {
             output: string;
@@ -86,7 +88,7 @@ export function CompileServerScript(config?: {
     const commandPointers = new Map<string, PointerHolder>();
     loadSpecialSymbols(config.symbols['command'], config.symbols['runescript'], mapper, commandPointers, checkPointers);
 
-    const compiler = new ServerScriptCompiler(sourcePaths, excludePaths, writer, commandPointers, config.symbols, mapper, config.features ?? {});
+    const compiler = new ServerScriptCompiler(sourcePaths, excludePaths, writer, commandPointers, config.symbols, mapper, config.features ?? {}, config.optimizationLevel);
     compiler.setup();
     compiler.run('rs2');
 

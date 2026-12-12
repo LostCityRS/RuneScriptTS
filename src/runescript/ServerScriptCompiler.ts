@@ -21,6 +21,7 @@ import { CompilerTypeInfoConstantLoader } from '#/runescript/CompilerTypeInfoCon
 import { CompilerTypeInfoLoader } from '#/runescript/CompilerTypeInfoLoader.js';
 import { CompilerTypeInfoProtectedLoader } from '#/runescript/CompilerTypeInfoProtectedLoader.js';
 import { ServerPointerChecker } from '#/runescript/ServerPointerChecker.js';
+import { OptimizationLevel, ServerScriptOptimizer } from '#/runescript/ServerScriptOptimizer.js';
 import { SymbolMapper } from '#/runescript/SymbolMapper.js';
 
 import { DbFindCommandHandler } from '#/runescript/command/DbFindCommandHandler.js';
@@ -53,7 +54,8 @@ export class ServerScriptCompiler extends ScriptCompiler {
         commandPointers: Map<string, PointerHolder>,
         symbols: Record<string, CompilerTypeInfo>,
         mapper: SymbolMapper,
-        features: StrictFeatureLevel = {}
+        features: StrictFeatureLevel = {},
+        private readonly optimizationLevel: OptimizationLevel = 2
     ) {
         super(sourcePaths, excludePaths, scriptWriter, commandPointers, features);
         this.symbols = symbols;
@@ -238,5 +240,12 @@ export class ServerScriptCompiler extends ScriptCompiler {
         const overlaySymbols = this.symbols['overlayinterface'];
         const overlayInterfaces = overlaySymbols ? Object.values(overlaySymbols.map) : [];
         return new ServerPointerChecker(diagnostics, scripts, this.commandPointers, this.features, overlayInterfaces);
+    }
+
+    protected override optimize(scripts: RuneScript[]): void {
+        const optimizer = new ServerScriptOptimizer(this.optimizationLevel);
+        for (const script of scripts) {
+            optimizer.optimize(script);
+        }
     }
 }

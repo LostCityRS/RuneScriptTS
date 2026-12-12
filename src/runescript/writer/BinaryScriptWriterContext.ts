@@ -46,7 +46,7 @@ export class BinaryScriptWriterContext extends BaseScriptWriterContext {
 
     private ensureInstructionCapacity(extra: number): void {
         if (this.instructionOffset + extra > this.instructionBuffer.length) {
-            const next = Buffer.alloc(this.instructionBuffer.length * 2);
+            const next = Buffer.alloc(Math.max(this.instructionBuffer.length * 2, this.instructionOffset + extra));
             this.instructionBuffer.copy(next);
             this.instructionBuffer = next;
         }

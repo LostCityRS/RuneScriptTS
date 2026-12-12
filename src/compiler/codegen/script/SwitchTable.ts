@@ -5,7 +5,7 @@ import { Label } from '#/compiler/codegen/script/Label.js';
  */
 export class SwitchCase {
     constructor(
-        public readonly label: Label,
+        public label: Label,
         public readonly keys: any[]
     ) {}
 }
@@ -19,7 +19,7 @@ export class SwitchTable {
      */
     private _cases: SwitchCase[] = [];
 
-    constructor(public readonly id: number) {}
+    constructor(public id: number) {}
 
     /**
      * An immutable list of cases within the switch table.

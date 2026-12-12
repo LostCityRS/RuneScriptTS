@@ -260,6 +260,8 @@ export class ScriptCompiler {
             return;
         }
 
+        this.optimize(scripts);
+
         // 5) Write scripts
         this.write(scripts);
     }
@@ -462,6 +464,8 @@ export class ScriptCompiler {
     protected createPointerChecker(diagnostics: Diagnostics, scripts: RuneScript[]): PointerChecker {
         return new PointerChecker(diagnostics, scripts, this.commandPointers, this.features);
     }
+
+    protected optimize(scripts: RuneScript[]): void {}
 
     /**
      * Runs all [scripts] through the [ScriptWriter].
